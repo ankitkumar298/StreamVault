@@ -278,6 +278,10 @@ export default function OttPlayerPage() {
   const hlsRef = useRef(null);
   const hlsSessionIdRef = useRef('');
   const bufferModeRef = useRef('auto');
+  const manualBufferLockRef = useRef(false);
+  const autoSwitchedSaverRef = useRef(false);
+  const stallTimesRef = useRef([]);
+  const lastUserSeekAtRef = useRef(0);
   const pendingVisualTimerRef = useRef(null);
   const touchSeekTimerRef = useRef(null);
   const touchSeekRef = useRef(null);
@@ -1080,6 +1084,9 @@ export default function OttPlayerPage() {
     setForceTranscode(false);
     setTransmuxOffset(0);
     setDetectedResolution('');
+    manualBufferLockRef.current = false;
+    autoSwitchedSaverRef.current = false;
+    stallTimesRef.current = [];
     sessionBrightThumbRef.current = false;
     knownDurationRef.current = 0;
     pendingRestoreTimeRef.current = resumeTime > 2 ? resumeTime : 0;
@@ -1249,6 +1256,7 @@ export default function OttPlayerPage() {
   }
 
   function seekBy(seconds) {
+    lastUserSeekAtRef.current = Date.now();
     const v = videoRef.current;
     if (!v || Number.isNaN(v.currentTime)) return;
     const totalDur = duration || probedInfo?.duration || 0;
@@ -1394,6 +1402,7 @@ export default function OttPlayerPage() {
   }
 
   function applySeekToTime(target, deltaLabel = 'Seek') {
+    lastUserSeekAtRef.current = Date.now();
     const v = videoRef.current;
     if (!v) return;
     const totalDur = duration || probedInfo?.duration || 0;
@@ -1599,48 +1608,100 @@ export default function OttPlayerPage() {
     setActiveMenu(null);
   }
 
-  function selectBufferMode(nextMode) {
-    if (nextMode === bufferMode) {
-      setActiveMenu(null);
-      return;
-    }
-    const v = videoRef.current;
-    const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
+  const applyBufferMode = useCallback(
+    (nextMode, { badgeText = '', closeMenu = false } = {}) => {
+      if (nextMode === bufferModeRef.current) {
+        if (closeMenu) setActiveMenu(null);
+        return;
+      }
+      const v = videoRef.current;
+      const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
 
-    // Update dynamic byte window (~2m for Auto, ~45s for Data Saver) based on real bitrate
-    if (mediaInfo?.url && useSeekCache) {
-      const activeBytes = activeEntry ? activeEntry.uncompressedSize : mediaInfo.size || 0;
-      const dur = totalDuration || 0;
-      const bytesPerSec =
-        probedInfo?.video?.bitrate > 0
-          ? probedInfo.video.bitrate / 8
-          : activeBytes > 0 && dur > 0
-          ? activeBytes / dur
-          : 350 * 1024;
-      const targetSec = nextMode === 'saver' ? 45 : 120;
-      const maxAheadBytes = Math.max(
-        6 * 1024 * 1024,
-        Math.min(60 * 1024 * 1024, Math.round(bytesPerSec * targetSec))
+      // Update dynamic byte window (~2m for Auto, ~45s for Data Saver) based on real bitrate
+      if (mediaInfo?.url && useSeekCache) {
+        const activeBytes = activeEntry ? activeEntry.uncompressedSize : mediaInfo.size || 0;
+        const dur = knownDurationRef.current || probedInfo?.duration || (v && Number.isFinite(v.duration) ? v.duration : 0);
+        const bytesPerSec =
+          probedInfo?.video?.bitrate > 0
+            ? probedInfo.video.bitrate / 8
+            : activeBytes > 0 && dur > 0
+            ? activeBytes / dur
+            : 350 * 1024;
+        const targetSec = nextMode === 'saver' ? 45 : 120;
+        const maxAheadBytes = Math.max(
+          6 * 1024 * 1024,
+          Math.min(60 * 1024 * 1024, Math.round(bytesPerSec * targetSec))
+        );
+        fetch('/api/cache-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: mediaInfo.url, maxAheadBytes }),
+        }).catch(() => {});
+      }
+
+      if (hlsRef.current) {
+        hlsRef.current.config.maxBufferLength = nextMode === 'saver' ? 45 : 120;
+        hlsRef.current.config.maxMaxBufferLength = nextMode === 'saver' ? 60 : 180;
+      } else if (!useTransmux && !forceTranscode && currentPos > 0.5) {
+        pendingRestoreTimeRef.current = currentPos;
+      }
+
+      bufferModeRef.current = nextMode;
+      setBufferMode(nextMode);
+      showLiveBadge(
+        'BUF',
+        badgeText || (nextMode === 'saver' ? 'DATA SAVER · 45s' : 'AUTO · 2m')
       );
-      fetch('/api/cache-status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: mediaInfo.url, maxAheadBytes }),
-      }).catch(() => {});
-    }
+      if (closeMenu) setActiveMenu(null);
+    },
+    [mediaInfo, activeEntry, useSeekCache, useTransmux, forceTranscode, transmuxOffset, probedInfo, showLiveBadge]
+  );
 
-    if (hlsRef.current) {
-      hlsRef.current.config.maxBufferLength = nextMode === 'saver' ? 45 : 120;
-      hlsRef.current.config.maxMaxBufferLength = nextMode === 'saver' ? 60 : 180;
-    } else if (!useTransmux && !forceTranscode) {
-      pendingRestoreTimeRef.current = currentPos;
-    }
-
-    bufferModeRef.current = nextMode;
-    setBufferMode(nextMode);
-    showLiveBadge('BUF', nextMode === 'saver' ? 'DATA SAVER · 45s' : 'AUTO · 2m');
-    setActiveMenu(null);
+  function selectBufferMode(nextMode) {
+    manualBufferLockRef.current = true;
+    autoSwitchedSaverRef.current = false;
+    applyBufferMode(nextMode, { closeMenu: true });
   }
+
+  // Auto-switch to Data Saver when signal/network is weak (and restore when strong)
+  useEffect(() => {
+    if (!mediaInfo) return;
+    const conn =
+      typeof navigator !== 'undefined'
+        ? navigator.connection || navigator.mozConnection || navigator.webkitConnection
+        : null;
+    if (!conn) return;
+
+    const evaluateNetwork = () => {
+      if (manualBufferLockRef.current) return;
+      const eff = String(conn.effectiveType || '').toLowerCase();
+      const poor =
+        conn.saveData === true ||
+        eff === 'slow-2g' ||
+        eff === '2g' ||
+        eff === '3g' ||
+        (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5) ||
+        (typeof conn.rtt === 'number' && conn.rtt > 350);
+
+      const strong =
+        !conn.saveData &&
+        eff === '4g' &&
+        (typeof conn.downlink !== 'number' || conn.downlink >= 2.5) &&
+        (typeof conn.rtt !== 'number' || conn.rtt <= 250);
+
+      if (poor && bufferModeRef.current !== 'saver') {
+        autoSwitchedSaverRef.current = true;
+        applyBufferMode('saver', { badgeText: 'DATA SAVER · WEAK SIGNAL' });
+      } else if (strong && autoSwitchedSaverRef.current && bufferModeRef.current === 'saver') {
+        autoSwitchedSaverRef.current = false;
+        applyBufferMode('auto', { badgeText: 'AUTO · GOOD SIGNAL' });
+      }
+    };
+
+    evaluateNetwork();
+    conn.addEventListener?.('change', evaluateNetwork);
+    return () => conn.removeEventListener?.('change', evaluateNetwork);
+  }, [mediaInfo, applyBufferMode]);
 
   function selectEpisode(idx) {
     if (idx < 0 || idx >= playableEntries.length || idx === activeIndex) return;
@@ -2072,7 +2133,24 @@ export default function OttPlayerPage() {
               setPlaying(false);
               persistProgressAndThumb(false);
             }}
-            onWaiting={() => setIsBuffering(true)}
+            onWaiting={() => {
+              setIsBuffering(true);
+              const now = Date.now();
+              if (
+                !manualBufferLockRef.current &&
+                bufferModeRef.current === 'auto' &&
+                now - lastUserSeekAtRef.current > 3500
+              ) {
+                const recent = stallTimesRef.current.filter((t) => now - t < 20000);
+                recent.push(now);
+                stallTimesRef.current = recent;
+                if (recent.length >= 2) {
+                  stallTimesRef.current = [];
+                  autoSwitchedSaverRef.current = true;
+                  applyBufferMode('saver', { badgeText: 'DATA SAVER · SLOW NET' });
+                }
+              }
+            }}
             onSeeking={() => setIsBuffering(true)}
             onSeeked={() => {
               setIsBuffering(false);
