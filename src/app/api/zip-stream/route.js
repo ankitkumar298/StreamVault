@@ -1,0 +1,192 @@
+import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
+import {
+  validateHttpUrl,
+  getMimeType,
+  getExtension,
+  getZipEntryDataOffset,
+} from '@/lib/remoteZip';
+
+export const runtime = 'nodejs';
+
+function parseByteRange(rangeHeader, totalSize) {
+  if (!rangeHeader || !rangeHeader.startsWith('bytes=')) {
+    return null;
+  }
+  const spec = rangeHeader.replace('bytes=', '').split(',')[0].trim();
+  const [startStr, endStr] = spec.split('-');
+
+  let start;
+  let end;
+
+  if (startStr === '') {
+    const suffix = Number(endStr);
+    if (Number.isNaN(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(startStr);
+    end = endStr ? Number(endStr) : totalSize - 1;
+  }
+
+  if (
+    Number.isNaN(start) ||
+    Number.isNaN(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    end < start
+  ) {
+    return null;
+  }
+
+  end = Math.min(end, totalSize - 1);
+  return { start, end };
+}
+
+function srtToVtt(srtText) {
+  const normalized = srtText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const converted = normalized.replace(
+    /(\d{2}:\d{2}:\d{2}),(\d{3})/g,
+    '$1.$2'
+  );
+  return `WEBVTT\n\n${converted}`;
+}
+
+export async function GET(request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const rawUrl = searchParams.get('url');
+    const offset = Number(searchParams.get('offset'));
+    const compSize = Number(searchParams.get('compSize'));
+    const uncompSize = Number(searchParams.get('uncompSize'));
+    const method = Number(searchParams.get('method'));
+    const name = searchParams.get('name') || 'video.mp4';
+    const asVtt = searchParams.get('vtt') === '1';
+    const asDownload = searchParams.get('download') === '1';
+    const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
+    const chunkCap = mode === 'saver' ? 1024 * 1024 : 3 * 1024 * 1024;
+
+    if (!rawUrl || Number.isNaN(offset) || Number.isNaN(compSize) || Number.isNaN(uncompSize)) {
+      return new Response('Missing or invalid ZIP entry parameters', { status: 400 });
+    }
+
+    const url = validateHttpUrl(rawUrl);
+    const dataOffset = await getZipEntryDataOffset(url, offset);
+    const ext = getExtension(name);
+    const mimeType = asVtt ? 'text/vtt; charset=utf-8' : getMimeType(name);
+
+    // Handle .srt -> .vtt subtitle conversion on the fly
+    if (asVtt && ext === '.srt') {
+      const upstream = await fetch(url, {
+        headers: {
+          Range: `bytes=${dataOffset}-${dataOffset + compSize - 1}`,
+          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+        },
+        redirect: 'follow',
+      });
+      const rawBuf = Buffer.from(await upstream.arrayBuffer());
+      const textBuf = method === 8 ? zlib.inflateRawSync(rawBuf) : rawBuf;
+      const vtt = srtToVtt(textBuf.toString('utf8'));
+      return new Response(vtt, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/vtt; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    // Method 0 = STORE (uncompressed): full HTTP Range seeking supported!
+    if (method === 0) {
+      const rangeHeader = request.headers.get('range');
+      const parsedRange = parseByteRange(rangeHeader, uncompSize);
+      const start = parsedRange ? parsedRange.start : 0;
+      let end = parsedRange ? parsedRange.end : uncompSize - 1;
+      // Cap open-ended Range requests for Auto (3MB) vs Data Saver (1MB)
+      if (parsedRange && rangeHeader?.trim().endsWith('-')) {
+        end = Math.min(end, start + chunkCap - 1);
+      }
+
+      const remoteStart = dataOffset + start;
+      const remoteEnd = dataOffset + end;
+
+      const upstream = await fetch(url, {
+        headers: {
+          Range: `bytes=${remoteStart}-${remoteEnd}`,
+          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+        },
+        redirect: 'follow',
+        signal: request.signal,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        return new Response(`Upstream error: HTTP ${upstream.status}`, {
+          status: upstream.status,
+        });
+      }
+
+      const headers = new Headers({
+        'Content-Type': mimeType,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(end - start + 1),
+        'Cache-Control': 'no-store',
+      });
+      if (asDownload) {
+        headers.set(
+          'Content-Disposition',
+          `attachment; filename="${name.replace(/"/g, '')}"`
+        );
+      }
+
+      if (parsedRange) {
+        headers.set('Content-Range', `bytes ${start}-${end}/${uncompSize}`);
+      }
+
+      return new Response(upstream.body, {
+        status: parsedRange ? 206 : 200,
+        headers,
+      });
+    }
+
+    // Method 8 = DEFLATE (compressed): sequential inflate stream
+    if (method === 8) {
+      const upstream = await fetch(url, {
+        headers: {
+          Range: `bytes=${dataOffset}-${dataOffset + compSize - 1}`,
+          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+        },
+        redirect: 'follow',
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        return new Response(`Upstream error: HTTP ${upstream.status}`, {
+          status: upstream.status,
+        });
+      }
+
+      const nodeReadable = Readable.fromWeb(upstream.body);
+      const inflate = zlib.createInflateRaw();
+      const outStream = nodeReadable.pipe(inflate);
+      const webStream = Readable.toWeb(outStream);
+
+      const dlHeaders = {
+        'Content-Type': mimeType,
+        'Content-Length': String(uncompSize),
+        'Cache-Control': 'no-store',
+      };
+      if (asDownload) {
+        dlHeaders['Content-Disposition'] = `attachment; filename="${name.replace(/"/g, '')}"`;
+      }
+      return new Response(webStream, {
+        status: 200,
+        headers: dlHeaders,
+      });
+    }
+
+    return new Response(`Unsupported ZIP compression method: ${method}`, {
+      status: 415,
+    });
+  } catch (err) {
+    return new Response(err?.message || 'ZIP stream failed', { status: 500 });
+  }
+}

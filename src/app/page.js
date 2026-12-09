@@ -1,0 +1,3334 @@
+'use client';
+
+import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
+import Hls from 'hls.js';
+import {
+  IconBack,
+  IconPlay,
+  IconPause,
+  IconVolume,
+  IconMute,
+  IconSeekBack10,
+  IconSeekFwd10,
+  IconPrev,
+  IconNext,
+  IconEpisodes,
+  IconShare,
+  IconDownload,
+  IconScreen,
+  IconCropMarks,
+  IconStretch,
+  IconPiP,
+  IconAudio,
+  IconCC,
+  IconFullscreen,
+  IconExitFullscreen,
+  IconChevronUp,
+  IconDoubleChevronUp,
+  IconClose,
+  IconHistory,
+} from '@/components/PlayerIcons';
+import {
+  saveThumbBlob,
+  loadThumbUrls,
+  clearAllThumbs,
+  deleteThumbBlobs,
+  captureVideoWebpBlob,
+} from '@/lib/historyStore';
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return 'Unknown';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** idx).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatRelativeTime(ts) {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
+function parseEpisodeMeta(filename = '', index = 0) {
+  const clean = filename.replace(/\.[^.]+$/, '');
+  const seMatch = clean.match(/S(\d{1,2})\s*[.\-_ ]*E(\d{1,3})/i);
+  const seasonNum = seMatch ? Number(seMatch[1]) : 1;
+  const epNumber = seMatch ? Number(seMatch[2]) : index + 1;
+  const beforeSe = seMatch ? clean.slice(0, seMatch.index) : clean.replace(/\b(1080p|720p|2160p|4k|web-dl|webrip|hdrip).*$/i, '');
+  const showName = beforeSe.replace(/[._-]+/g, ' ').trim() || 'Series';
+  const afterSe = seMatch ? clean.slice(seMatch.index + seMatch[0].length) : '';
+  const tags = afterSe
+    .replace(/[._]+/g, ' ')
+    .replace(/-[A-Za-z0-9]+$/, '')
+    .trim();
+
+  return {
+    code: seMatch
+      ? `S${seMatch[1].padStart(2, '0')}E${seMatch[2].padStart(2, '0')}`
+      : `EP${String(index + 1).padStart(2, '0')}`,
+    seasonNum,
+    epNumber,
+    epNum: String(epNumber).padStart(2, '0'),
+    showName,
+    tags,
+    title: clean.replace(/[._]+/g, ' ').trim(),
+  };
+}
+
+function detectAudioLabelFromName(filename = '') {
+  const upper = filename.toUpperCase();
+  const parts = [];
+  if (upper.includes('HIN') || upper.includes('HINDI')) parts.push('HIN');
+  if (upper.includes('ENG') || upper.includes('ENGLISH')) parts.push('ENG');
+  if (upper.includes('KOR') || upper.includes('KOREAN')) parts.push('KOR');
+  if (upper.includes('DDP5.1') || upper.includes('DDP5 1') || upper.includes('5.1')) {
+    parts.push('5.1');
+  } else if (upper.includes('DDP2.0') || upper.includes('DDP2 0')) {
+    parts.push('DDP 2.0');
+  } else if (upper.includes('AAC')) {
+    parts.push('AAC');
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Default Audio';
+}
+
+function buildZipEntryUrl(sourceUrl, entry, asVtt = false) {
+  const params = new URLSearchParams({
+    url: sourceUrl,
+    offset: String(entry.localHeaderOffset),
+    compSize: String(entry.compressedSize),
+    uncompSize: String(entry.uncompressedSize),
+    method: String(entry.compressionMethod),
+    name: entry.shortName || entry.name,
+  });
+  if (asVtt) params.set('vtt', '1');
+  return `/api/zip-stream?${params.toString()}`;
+}
+
+function srtTextToVtt(srtText) {
+  const normalized = srtText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const converted = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  return `WEBVTT\n\n${converted}`;
+}
+
+function parseVttTime(ts) {
+  const parts = ts.trim().replace(',', '.').split(':');
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1]);
+  }
+  return 0;
+}
+
+function parseVttCues(vttText) {
+  if (!vttText) return [];
+  const blocks = vttText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
+  const cues = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').filter(Boolean);
+    const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeLineIdx === -1) continue;
+    const [startStr, endStr] = lines[timeLineIdx].split('-->');
+    const start = parseVttTime(startStr);
+    const end = parseVttTime((endStr || '').trim().split(/\s+/)[0]);
+    const text = lines
+      .slice(timeLineIdx + 1)
+      .join('\n')
+      .replace(/<[^>]+>/g, '');
+    if (text && Number.isFinite(start) && Number.isFinite(end)) {
+      cues.push({ start, end, text });
+    }
+  }
+  return cues;
+}
+
+function findCueAtTime(cues, time) {
+  if (!cues || cues.length === 0) return '';
+  let lo = 0;
+  let hi = cues.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const c = cues[mid];
+    if (time < c.start) {
+      hi = mid - 1;
+    } else if (time > c.end) {
+      lo = mid + 1;
+    } else {
+      return c.text;
+    }
+  }
+  // Fallback linear scan nearby in case cues slightly overlap
+  for (let i = Math.max(0, lo - 3); i < Math.min(cues.length, lo + 3); i++) {
+    if (time >= cues[i].start && time <= cues[i].end) return cues[i].text;
+  }
+  return '';
+}
+
+export default function OttPlayerPage() {
+  // Source & Media State
+  const [urlInput, setUrlInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [mediaInfo, setMediaInfo] = useState(null);
+  const [entries, setEntries] = useState([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [useSeekCache, setUseSeekCache] = useState(false);
+  const [cacheStatus, setCacheStatus] = useState(null);
+
+  // Playback State
+  const [playing, setPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [autoSkip, setAutoSkip] = useState(true);
+
+  // Seek Pill Overlay (Image 2 style)
+  const [seekOverlay, setSeekOverlay] = useState(null); // { time, deltaLabel }
+
+  // OTT Menus & Controls State
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [activeMenu, setActiveMenu] = useState(null); // 'audio' | 'screen' | 'quality' | 'subtitles' | 'episodes' | null
+  const [toast, setToast] = useState('');
+
+  // Real Audio / Video / Subtitle Properties
+  const [dialogueBoost, setDialogueBoost] = useState(false);
+  const [probedInfo, setProbedInfo] = useState(null); // { duration, video, audioTracks, subtitleTracks }
+  const [probingTracks, setProbingTracks] = useState(false);
+  const [selectedAudioIdx, setSelectedAudioIdx] = useState(0);
+  const [useTransmux, setUseTransmux] = useState(false);
+  const [forceTranscode, setForceTranscode] = useState(false);
+  const [transmuxOffset, setTransmuxOffset] = useState(0);
+  const [detectedResolution, setDetectedResolution] = useState('');
+  const [screenFit, setScreenFit] = useState('Fit');
+  const [aspectRatio, setAspectRatio] = useState('Default');
+  const [cropRatio, setCropRatio] = useState('None');
+  const [subtitleEnabled, setSubtitleEnabled] = useState(true);
+  const [showSubStyle, setShowSubStyle] = useState(false);
+  const [subFont, setSubFont] = useState('Default');
+  const [subFontSize, setSubFontSize] = useState(115);
+  const [subBgOpacity, setSubBgOpacity] = useState(0);
+  const [subShadowBlur, setSubShadowBlur] = useState(0);
+  const [subOutlineWidth, setSubOutlineWidth] = useState(2.5);
+  const [subFromBottom, setSubFromBottom] = useState(0);
+  const [liveBadge, setLiveBadge] = useState(null); // { prefix: 'SPD' | 'SCR' | 'VOL' | 'AUD', value: string }
+  const [customSubTrack, setCustomSubTrack] = useState(null); // { name, url }
+  const [selectedSubUrl, setSelectedSubUrl] = useState('');
+  const [parsedCues, setParsedCues] = useState([]);
+  const [loadingSubs, setLoadingSubs] = useState(false);
+  const [watchHistory, setWatchHistory] = useState([]);
+  const [historyThumbs, setHistoryThumbs] = useState({}); // { [url]: objectUrl }
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySelectMode, setHistorySelectMode] = useState(false);
+  const [selectedHistoryUrls, setSelectedHistoryUrls] = useState([]);
+  const [hoverSeek, setHoverSeek] = useState(null); // { pct, time }
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [volHudPct, setVolHudPct] = useState(null); // number | null for vertical HUD
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [bufferMode, setBufferMode] = useState('auto'); // 'auto' (~2m smooth) | 'saver' (~45s data saver)
+  const [pendingVisualTime, setPendingVisualTime] = useState(null);
+  const [downloadChoice, setDownloadChoice] = useState('current'); // 'current' | 'zip' | 'ep:<index>'
+  const [dlDropdownOpen, setDlDropdownOpen] = useState(false);
+  const [touchSeekZone, setTouchSeekZone] = useState(null); // { side: 'left' | 'right', seconds: number }
+  const [seekBtnKick, setSeekBtnKick] = useState({ back: 0, fwd: 0 });
+  const [seriesMeta, setSeriesMeta] = useState({ checked: false, showName: '', map: {} });
+  const [epFrameThumbs, setEpFrameThumbs] = useState({});
+  const [epProgress, setEpProgress] = useState({});
+
+  const stageRef = useRef(null);
+  const videoRef = useRef(null);
+  const seekBarRef = useRef(null);
+  const subFileInputRef = useRef(null);
+  const hideTimerRef = useRef(null);
+  const seekTimerRef = useRef(null);
+  const liveBadgeTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const volHudTimerRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const boostFilterRef = useRef(null);
+  const connectedVideoRef = useRef(null);
+  const pendingRestoreTimeRef = useRef(0);
+  const thumbCanvasRef = useRef(null);
+  const lastProgressWriteRef = useRef(0);
+  const seekAccumRef = useRef(0);
+  const sessionBrightThumbRef = useRef(false);
+  const pendingSeekAbortRef = useRef(null);
+  const knownDurationRef = useRef(0);
+  const transmuxSeekTimerRef = useRef(null);
+  const virtualSeekBaseRef = useRef(null);
+  const hlsRef = useRef(null);
+  const hlsSessionIdRef = useRef('');
+  const bufferModeRef = useRef('auto');
+  const pendingVisualTimerRef = useRef(null);
+  const touchSeekTimerRef = useRef(null);
+  const touchSeekRef = useRef(null);
+  const singleTapTimerRef = useRef(null);
+  const lastTapRef = useRef({ time: 0, side: null });
+  const lastTouchTimeRef = useRef(0);
+
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 3200);
+  }, []);
+
+  const playableEntries = useMemo(
+    () =>
+      entries
+        .filter((e) => e.kind === 'video' || e.kind === 'audio')
+        .map((item, idx) => ({
+          ...item,
+          meta: parseEpisodeMeta(item.shortName || item.name, idx),
+          globalIndex: idx,
+        })),
+    [entries]
+  );
+
+  const subtitleEntries = useMemo(
+    () => entries.filter((e) => e.kind === 'subtitle'),
+    [entries]
+  );
+
+  const activeEntry =
+    mediaInfo?.kind === 'zip' ? playableEntries[activeIndex] || null : null;
+
+  const activeFilename = activeEntry
+    ? activeEntry.shortName || activeEntry.name
+    : mediaInfo?.filename || '';
+
+  const baseStreamPath = useMemo(() => {
+    if (!mediaInfo) return '';
+    if (mediaInfo.kind === 'zip') {
+      if (!activeEntry) return '';
+      return buildZipEntryUrl(mediaInfo.url, activeEntry, false);
+    }
+    const cacheParam = useSeekCache ? '&cache=1' : '';
+    return `/api/proxy?url=${encodeURIComponent(mediaInfo.url)}&name=${encodeURIComponent(
+      mediaInfo.filename || 'video.mp4'
+    )}${cacheParam}`;
+  }, [mediaInfo, activeEntry, useSeekCache]);
+
+  const isHlsMode = Boolean(
+    baseStreamPath && (useTransmux || forceTranscode || mediaInfo?.kind === 'hls')
+  );
+
+  const streamUrl = useMemo(() => {
+    if (!baseStreamPath || isHlsMode) return '';
+    return `${baseStreamPath}&mode=${bufferMode}`;
+  }, [baseStreamPath, isHlsMode, bufferMode]);
+
+  // Manage hls.js MSE playback for YouTube-grade instant seeking & buffer control
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !isHlsMode || !baseStreamPath) return;
+
+    let cancelled = false;
+    const ac = new AbortController();
+    setIsBuffering(true);
+
+    const stopCurrentHls = () => {
+      if (hlsRef.current) {
+        try {
+          hlsRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        hlsRef.current = null;
+      }
+    };
+
+    const attachPlaylist = (playlistUrl) => {
+      if (cancelled || !videoRef.current) return;
+      stopCurrentHls();
+
+      if (Hls.isSupported()) {
+        const mode = bufferModeRef.current;
+        const hls = new Hls({
+          maxBufferLength: mode === 'saver' ? 45 : 120,
+          maxMaxBufferLength: mode === 'saver' ? 60 : 180,
+          backBufferLength: 600,
+          enableWorker: true,
+          startFragPrefetch: true,
+          lowLatencyMode: false,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(playlistUrl);
+        hls.attachMedia(videoRef.current);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (cancelled) return;
+          setIsBuffering(false);
+          videoRef.current?.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (!data?.fatal || cancelled) return;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad();
+          }
+        });
+      } else if (videoRef.current.canPlayType('application/vnd.apple.mpegurl')) {
+        videoRef.current.src = playlistUrl;
+        videoRef.current.play().catch(() => {});
+      }
+    };
+
+    (async () => {
+      if (mediaInfo?.kind === 'hls' && !useTransmux && !forceTranscode) {
+        attachPlaylist(mediaInfo.url);
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/hls/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ac.signal,
+          body: JSON.stringify({
+            streamPath: baseStreamPath,
+            audioIndex: selectedAudioIdx,
+            start: Math.floor(transmuxOffset),
+            transcode: forceTranscode,
+            mode: bufferModeRef.current,
+            prevSessionId: hlsSessionIdRef.current,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.playlistUrl) {
+          throw new Error(data?.error || 'HLS start failed');
+        }
+        if (cancelled) {
+          fetch(`/api/hls/start?sessionId=${encodeURIComponent(data.sessionId)}`, {
+            method: 'DELETE',
+          }).catch(() => {});
+          return;
+        }
+        hlsSessionIdRef.current = data.sessionId;
+        attachPlaylist(data.playlistUrl);
+      } catch (err) {
+        if (!cancelled && !ac.signal.aborted) {
+          setIsBuffering(false);
+          showToast(err?.message || 'Stream load failed');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      ac.abort();
+      stopCurrentHls();
+    };
+  }, [baseStreamPath, isHlsMode, mediaInfo, useTransmux, forceTranscode, selectedAudioIdx, transmuxOffset, showToast]);
+
+  // Probe real embedded audio & subtitle tracks via ffprobe
+  useEffect(() => {
+    if (!baseStreamPath) {
+      setProbedInfo(null);
+      return;
+    }
+    let cancelled = false;
+    setProbingTracks(true);
+    setProbedInfo(null);
+    setSelectedAudioIdx(0);
+    setUseTransmux(false);
+    setForceTranscode(false);
+    setTransmuxOffset(0);
+
+    fetch('/api/media-tracks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        streamPath: baseStreamPath,
+        directUrl: mediaInfo?.kind !== 'zip' ? mediaInfo?.url : '',
+        supportsRange: mediaInfo?.supportsRange !== false,
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && !data.error) {
+          setProbedInfo(data);
+          // Auto-switch to audio transmux (c:v copy + AAC) if browser cannot decode EAC3/AC3/DTS
+          const firstAudioCodec = (data.audioTracks?.[0]?.codec || '').toUpperCase();
+          if (['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(firstAudioCodec)) {
+            const v = videoRef.current;
+            const pos = v ? Math.floor(v.currentTime || 0) : 0;
+            setTransmuxOffset(pos);
+            setUseTransmux(true);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setProbingTracks(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [baseStreamPath]);
+
+  const availableSubTracks = useMemo(() => {
+    const list = [];
+    if (customSubTrack) list.push(customSubTrack);
+    if (mediaInfo?.kind === 'zip') {
+      for (const s of subtitleEntries) {
+        list.push({
+          name: s.shortName || s.name,
+          url: buildZipEntryUrl(mediaInfo.url, s, true),
+        });
+      }
+    }
+    if (probedInfo?.subtitleTracks?.length && baseStreamPath) {
+      for (const s of probedInfo.subtitleTracks) {
+        if (!s.isTextBased) continue;
+        list.push({
+          name: `${s.label} (${s.codec})`,
+          code: s.code,
+          url: `/api/extract-sub?streamPath=${encodeURIComponent(
+            baseStreamPath
+          )}&subIndex=${s.index}`,
+        });
+      }
+    }
+    return list;
+  }, [customSubTrack, subtitleEntries, mediaInfo, probedInfo, baseStreamPath]);
+
+  const activeSubTrack = useMemo(() => {
+    if (availableSubTracks.length === 0) return null;
+    if (selectedSubUrl) {
+      const baseSelected = selectedSubUrl.split('&start=')[0];
+      const found = availableSubTracks.find((t) => t.url === baseSelected);
+      if (found) return { ...found, url: selectedSubUrl };
+    }
+    if (activeEntry) {
+      const base = activeEntry.shortName.replace(/\.[^.]+$/, '').toLowerCase();
+      const matched = availableSubTracks.find((t) =>
+        t.name.replace(/\.[^.]+$/, '').toLowerCase() === base
+      );
+      if (matched) return matched;
+    }
+    return availableSubTracks[0];
+  }, [availableSubTracks, selectedSubUrl, activeEntry]);
+
+  const activeAudioLabel = useMemo(() => {
+    const tracks = probedInfo?.audioTracks || [];
+    if (tracks.length > 0) {
+      const found = tracks.find((t) => t.index === selectedAudioIdx) || tracks[0];
+      return found.code || found.label;
+    }
+    return detectAudioLabelFromName(activeFilename);
+  }, [probedInfo, selectedAudioIdx, activeFilename]);
+
+  // Stream-read active subtitle VTT cues incrementally so cues appear immediately
+  useEffect(() => {
+    if (!subtitleEnabled || !activeSubTrack?.url) {
+      setParsedCues([]);
+      setLoadingSubs(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    setLoadingSubs(true);
+    setParsedCues([]);
+
+    (async () => {
+      try {
+        const res = await fetch(activeSubTrack.url, { signal: controller.signal });
+        if (!res.ok || !res.body) {
+          if (!cancelled) setLoadingSubs(false);
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let accumulated = '';
+        let lastParseAt = 0;
+        let parsedFirstChunk = false;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || cancelled) break;
+          accumulated += decoder.decode(value, { stream: true });
+          const now = performance.now();
+          if (!parsedFirstChunk || now - lastParseAt > 1200) {
+            parsedFirstChunk = true;
+            lastParseAt = now;
+            setParsedCues(parseVttCues(accumulated));
+          }
+        }
+
+        if (!cancelled) {
+          accumulated += decoder.decode();
+          setParsedCues(parseVttCues(accumulated));
+        }
+      } catch {
+        // aborted or network error
+      } finally {
+        if (!cancelled) setLoadingSubs(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [subtitleEnabled, activeSubTrack]);
+
+  // Load Watch History from localStorage & migrate away any legacy base64 thumbs
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('streamvault_history') || '[]');
+      if (Array.isArray(saved)) {
+        const cleaned = saved.map(({ thumbnail, ...rest }) => rest);
+        setWatchHistory(cleaned);
+        if (saved.some((s) => s.thumbnail)) {
+          localStorage.setItem('streamvault_history', JSON.stringify(cleaned));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Load async WebP Blob thumbnails from IndexedDB when on launcher
+  useEffect(() => {
+    if (mediaInfo || watchHistory.length === 0) return;
+    let cancelled = false;
+    let loadedUrls = {};
+    loadThumbUrls(watchHistory.map((h) => h.url)).then((map) => {
+      if (cancelled) {
+        Object.values(map).forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+      loadedUrls = map;
+      setHistoryThumbs(map);
+    });
+    return () => {
+      cancelled = true;
+      Object.values(loadedUrls).forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [mediaInfo, watchHistory]);
+
+  // Save current watch item metadata to localStorage history (lightweight, no base64)
+  useEffect(() => {
+    if (!mediaInfo?.url) return;
+    const rawName = activeEntry
+      ? activeEntry.meta.title
+      : (mediaInfo.filename || 'Video Stream').replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim();
+    const cleanTitle = rawName || 'Untitled Stream';
+    const epLabel = activeEntry ? activeEntry.meta.code : '';
+
+    setWatchHistory((prev) => {
+      const existing = prev.find((item) => item.url === mediaInfo.url);
+      const filtered = prev.filter((item) => item.url !== mediaInfo.url);
+      const next = [
+        {
+          url: mediaInfo.url,
+          title: cleanTitle,
+          kind: mediaInfo.kind,
+          episodeIndex: activeEntry ? activeIndex : 0,
+          episodeLabel: epLabel,
+          lastTime: existing?.episodeIndex === activeIndex ? existing?.lastTime || 0 : 0,
+          duration: existing?.duration || 0,
+          updatedAt: Date.now(),
+        },
+        ...filtered,
+      ].slice(0, 15);
+      try {
+        localStorage.setItem('streamvault_history', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [mediaInfo, activeEntry, activeIndex]);
+
+  const persistProgressAndThumb = useCallback(
+    async (captureThumb = false) => {
+      const v = videoRef.current;
+      if (!mediaInfo?.url) return;
+      const pos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
+      const dur = v
+        ? useTransmux
+          ? probedInfo?.duration || 0
+          : Number.isFinite(v.duration)
+          ? v.duration
+          : probedInfo?.duration || 0
+        : 0;
+
+      if (v && Number.isFinite(pos) && pos >= 0) {
+        if (mediaInfo.kind === 'zip') {
+          setEpProgress((prev) => {
+            const nextMap = {
+              ...prev,
+              [activeIndex]: {
+                lastTime: Math.floor(pos),
+                duration: Math.floor(dur || prev[activeIndex]?.duration || 0),
+              },
+            };
+            try {
+              const store = JSON.parse(
+                localStorage.getItem('streamvault_ep_progress') || '{}'
+              );
+              store[mediaInfo.url] = nextMap;
+              localStorage.setItem('streamvault_ep_progress', JSON.stringify(store));
+            } catch {
+              // ignore
+            }
+            return nextMap;
+          });
+        }
+
+        setWatchHistory((prev) => {
+          const next = prev.map((item) =>
+            item.url === mediaInfo.url
+              ? {
+                  ...item,
+                  lastTime: Math.floor(pos),
+                  duration: Math.floor(dur || item.duration || 0),
+                  updatedAt: Date.now(),
+                }
+              : item
+          );
+          try {
+            localStorage.setItem('streamvault_history', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+
+      if (captureThumb) {
+        let blob = v ? await captureVideoWebpBlob(v, thumbCanvasRef) : null;
+        if (!blob && !sessionBrightThumbRef.current && baseStreamPath) {
+          try {
+            const r = await fetch(
+              `/api/frame-thumb?streamPath=${encodeURIComponent(baseStreamPath)}&t=60`
+            );
+            if (r.ok) {
+              blob = await r.blob();
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (blob) {
+          sessionBrightThumbRef.current = true;
+          await saveThumbBlob(mediaInfo.url, blob);
+          const objUrl = URL.createObjectURL(blob);
+          setHistoryThumbs((prev) => {
+            if (prev[mediaInfo.url]) {
+              URL.revokeObjectURL(prev[mediaInfo.url]);
+            }
+            return { ...prev, [mediaInfo.url]: objUrl };
+          });
+          if (mediaInfo.kind === 'zip') {
+            const epThumbUrl = URL.createObjectURL(blob);
+            setEpFrameThumbs((prev) => {
+              if (prev[activeIndex]) {
+                URL.revokeObjectURL(prev[activeIndex]);
+              }
+              return { ...prev, [activeIndex]: epThumbUrl };
+            });
+          }
+        }
+      }
+    },
+    [mediaInfo, activeIndex, useTransmux, transmuxOffset, probedInfo, baseStreamPath]
+  );
+
+  // Fetch series episode details + load saved per-episode progress for .zip archives
+  useEffect(() => {
+    if (mediaInfo?.kind !== 'zip' || playableEntries.length === 0) {
+      setSeriesMeta({ checked: false, showName: '', map: {} });
+      setEpFrameThumbs({});
+      setEpProgress({});
+      return;
+    }
+
+    try {
+      const store = JSON.parse(localStorage.getItem('streamvault_ep_progress') || '{}');
+      setEpProgress(store[mediaInfo.url] || {});
+    } catch {
+      setEpProgress({});
+    }
+
+    const showQuery = playableEntries[0]?.meta?.showName || '';
+    if (!showQuery || showQuery === 'Series') {
+      setSeriesMeta({ checked: true, showName: '', map: {} });
+      return;
+    }
+
+    let cancelled = false;
+    setSeriesMeta({ checked: false, showName: showQuery, map: {} });
+
+    fetch(`/api/series-meta?q=${encodeURIComponent(showQuery)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const map = {};
+        if (data?.matched && Array.isArray(data.episodes)) {
+          for (const ep of data.episodes) {
+            map[`${ep.season}:${ep.number}`] = ep;
+          }
+        }
+        setSeriesMeta({
+          checked: true,
+          showName: data?.showName || showQuery,
+          map,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSeriesMeta({ checked: true, showName: showQuery, map: {} });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaInfo, playableEntries]);
+
+  // Extract real WebP thumbnails (2 at a time) for ZIP episodes missing external stills when drawer opens
+  useEffect(() => {
+    if (activeMenu !== 'episodes' || mediaInfo?.kind !== 'zip' || !seriesMeta.checked) return;
+
+    const missing = playableEntries.filter((item) => {
+      const tvEp = seriesMeta.map[`${item.meta.seasonNum}:${item.meta.epNumber}`];
+      return !tvEp?.image && !epFrameThumbs[item.globalIndex];
+    });
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (!cancelled && cursor < missing.length) {
+        const item = missing[cursor++];
+        const streamPath = buildZipEntryUrl(mediaInfo.url, item, false);
+        const thumbUrl = `/api/frame-thumb?streamPath=${encodeURIComponent(streamPath)}&t=65`;
+        try {
+          const res = await fetch(thumbUrl);
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          if (cancelled || blob.size < 200) continue;
+          const objUrl = URL.createObjectURL(blob);
+          setEpFrameThumbs((prev) =>
+            prev[item.globalIndex] ? prev : { ...prev, [item.globalIndex]: objUrl }
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    worker();
+    worker();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMenu, mediaInfo, playableEntries, seriesMeta, epFrameThumbs]);
+
+  // Save exact resume time, WebP thumbnail, and stop background cache if user closes/reloads tab
+  useEffect(() => {
+    if (!mediaInfo?.url) return;
+    const onPageHide = () => {
+      persistProgressAndThumb(true);
+      if (useSeekCache) {
+        fetch(`/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`, {
+          method: 'DELETE',
+          keepalive: true,
+        }).catch(() => {});
+      }
+      if (hlsSessionIdRef.current) {
+        fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
+          method: 'DELETE',
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [mediaInfo, useSeekCache, persistProgressAndThumb]);
+
+  // Auto-hide controls while playing
+  const wakeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    if (playing && !activeMenu) {
+      hideTimerRef.current = setTimeout(() => setControlsVisible(false), 3200);
+    }
+  }, [playing, activeMenu]);
+
+  useEffect(() => {
+    wakeControls();
+    return () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    };
+  }, [playing, activeMenu, wakeControls]);
+
+  // Poll Smart Seek Cache status
+  useEffect(() => {
+    if (!mediaInfo || mediaInfo.kind === 'zip' || !useSeekCache) {
+      setCacheStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`
+        );
+        const data = await res.json();
+        if (!cancelled && data.active) setCacheStatus(data);
+      } catch {
+        // ignore
+      }
+    };
+    poll();
+    const t = setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [mediaInfo, useSeekCache]);
+
+  // Studio-grade 5-stage Dialogue Boost Web Audio chain (clean vocal clarity + dynamics leveling)
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !streamUrl) return;
+
+    const applyBoostSettings = (ctx, nodes, enabled) => {
+      const now = ctx.currentTime;
+      const tau = 0.04;
+      nodes.highpass.frequency.setTargetAtTime(enabled ? 105 : 20, now, tau);
+      nodes.mudCut.gain.setTargetAtTime(enabled ? -3.5 : 0, now, tau);
+      nodes.presence.gain.setTargetAtTime(enabled ? 6.5 : 0, now, tau);
+      nodes.air.gain.setTargetAtTime(enabled ? 2.5 : 0, now, tau);
+      nodes.comp.threshold.setTargetAtTime(enabled ? -24 : 0, now, tau);
+      nodes.comp.ratio.setTargetAtTime(enabled ? 4 : 1, now, tau);
+      nodes.gain.gain.setTargetAtTime(enabled ? 1.22 : 1.0, now, tau);
+    };
+
+    if (dialogueBoost && connectedVideoRef.current !== vid) {
+      try {
+        if (audioCtxRef.current) {
+          audioCtxRef.current.close().catch(() => {});
+          audioCtxRef.current = null;
+          boostFilterRef.current = null;
+        }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        const src = ctx.createMediaElementSource(vid);
+
+        const highpass = ctx.createBiquadFilter();
+        highpass.type = 'highpass';
+        highpass.frequency.value = 105;
+
+        const mudCut = ctx.createBiquadFilter();
+        mudCut.type = 'peaking';
+        mudCut.frequency.value = 260;
+        mudCut.Q.value = 1.0;
+
+        const presence = ctx.createBiquadFilter();
+        presence.type = 'peaking';
+        presence.frequency.value = 2600;
+        presence.Q.value = 0.85;
+
+        const air = ctx.createBiquadFilter();
+        air.type = 'highshelf';
+        air.frequency.value = 5500;
+
+        const comp = ctx.createDynamicsCompressor();
+        comp.knee.value = 18;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.22;
+
+        const gain = ctx.createGain();
+
+        src.connect(highpass);
+        highpass.connect(mudCut);
+        mudCut.connect(presence);
+        presence.connect(air);
+        air.connect(comp);
+        comp.connect(gain);
+        gain.connect(ctx.destination);
+
+        const nodes = { highpass, mudCut, presence, air, comp, gain };
+        applyBoostSettings(ctx, nodes, true);
+
+        audioCtxRef.current = ctx;
+        boostFilterRef.current = nodes;
+        connectedVideoRef.current = vid;
+      } catch {
+        // ignore if AudioContext unavailable
+      }
+    } else if (boostFilterRef.current && audioCtxRef.current) {
+      applyBoostSettings(audioCtxRef.current, boostFilterRef.current, dialogueBoost);
+      if (dialogueBoost && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    }
+  }, [dialogueBoost, streamUrl]);
+
+  // Cleanup timers & blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      if (liveBadgeTimerRef.current) clearTimeout(liveBadgeTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (volHudTimerRef.current) clearTimeout(volHudTimerRef.current);
+      if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
+      if (pendingVisualTimerRef.current) clearTimeout(pendingVisualTimerRef.current);
+      if (touchSeekTimerRef.current) clearTimeout(touchSeekTimerRef.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (audioCtxRef.current) audioCtxRef.current.close().catch(() => {});
+    };
+  }, []);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (!mediaInfo) return;
+    const onKey = (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowRight') {
+        seekBy(10);
+      } else if (e.code === 'ArrowLeft') {
+        seekBy(-10);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        stepVolume(0.05);
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        stepVolume(-0.05);
+      } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      } else if (e.key.toLowerCase() === 'm') {
+        toggleMute();
+      } else if (e.key === 'Escape') {
+        setActiveMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  function triggerSeekOverlay(targetTime, deltaLabel) {
+    setSeekOverlay({ time: targetTime, deltaLabel });
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = setTimeout(() => {
+      seekAccumRef.current = 0;
+      virtualSeekBaseRef.current = null;
+      setSeekOverlay(null);
+    }, 1400);
+  }
+
+  async function loadStreamFromUrl(rawUrl, resumeIndex = 0, resumeTime = 0) {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return;
+    if (mediaInfo?.url && useSeekCache) {
+      fetch(`/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
+    setUrlInput(trimmed);
+    setHistoryOpen(false);
+    setLoading(true);
+    setError('');
+    setMediaInfo(null);
+    setEntries([]);
+    setActiveIndex(0);
+    setActiveMenu(null);
+    setProbedInfo(null);
+    setSelectedAudioIdx(0);
+    setUseTransmux(false);
+    setForceTranscode(false);
+    setTransmuxOffset(0);
+    setDetectedResolution('');
+    sessionBrightThumbRef.current = false;
+    knownDurationRef.current = 0;
+    pendingRestoreTimeRef.current = resumeTime > 2 ? resumeTime : 0;
+
+    try {
+      const res = await fetch('/api/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to inspect URL');
+
+      setMediaInfo(data.meta);
+      setUseSeekCache(data.meta.kind !== 'zip' && !data.meta.supportsRange);
+      const list = data.entries || [];
+      setEntries(list);
+
+      if (data.meta.kind === 'zip') {
+        const playables = list.filter((item) => item.kind === 'video' || item.kind === 'audio');
+        if (playables.length === 0) {
+          throw new Error('Is .zip ke andar koi video file nahi mili.');
+        }
+        const safeIdx =
+          resumeIndex >= 0 && resumeIndex < playables.length ? resumeIndex : 0;
+        setActiveIndex(safeIdx);
+      }
+    } catch (err) {
+      setError(err.message || 'Unable to load link');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleInspect(e) {
+    e.preventDefault();
+    await loadStreamFromUrl(urlInput, 0);
+  }
+
+  function togglePlay() {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }
+
+  function toggleMute() {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !v.muted;
+    setMuted(v.muted);
+    showLiveBadge('VOL', v.muted ? 'MUTED' : `${Math.round(volume * 100)}%`);
+  }
+
+  function showVerticalVolHud(pct) {
+    setVolHudPct(pct);
+    if (volHudTimerRef.current) clearTimeout(volHudTimerRef.current);
+    volHudTimerRef.current = setTimeout(() => setVolHudPct(null), 1400);
+  }
+
+  function stepVolume(delta) {
+    const base = muted ? 0 : volume;
+    const next = Math.max(0, Math.min(1, Math.round((base + delta) * 20) / 20));
+    setVolume(next);
+    if (videoRef.current) {
+      videoRef.current.volume = next;
+      videoRef.current.muted = next === 0;
+      setMuted(next === 0);
+    }
+    showVerticalVolHud(Math.round(next * 100));
+  }
+
+  function handleVolumeChange(val) {
+    const num = Math.max(0, Math.min(1, Math.round(Number(val) * 20) / 20));
+    setVolume(num);
+    if (videoRef.current) {
+      videoRef.current.volume = num;
+      videoRef.current.muted = num === 0;
+      setMuted(num === 0);
+    }
+    showVerticalVolHud(Math.round(num * 100));
+  }
+
+  function getCacheBufferedLimitSec(totalDur) {
+    if (!useSeekCache || !cacheStatus || cacheStatus.done) return totalDur;
+    if (!cacheStatus.totalBytes || !totalDur) return 0;
+    return totalDur * (cacheStatus.downloadedBytes / cacheStatus.totalBytes);
+  }
+
+  function isTimeInVideoBuffer(v, localSec) {
+    if (!v || !v.buffered) return false;
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (localSec >= v.buffered.start(i) && localSec <= v.buffered.end(i) - 0.25) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function seekAheadInCache(targetSec, totalDur) {
+    if (!mediaInfo?.url || !cacheStatus?.totalBytes || !totalDur) return;
+    if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+    const ac = new AbortController();
+    pendingSeekAbortRef.current = ac;
+
+    const targetByte = Math.min(
+      cacheStatus.totalBytes,
+      Math.floor((targetSec / totalDur) * cacheStatus.totalBytes) + 8 * 1024 * 1024
+    );
+    setIsBuffering(true);
+    showToast(`Seeking to ${formatTime(targetSec)}...`);
+
+    try {
+      await fetch('/api/cache-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: mediaInfo.url, targetByte }),
+        signal: ac.signal,
+      });
+
+      while (!ac.signal.aborted) {
+        const res = await fetch(
+          `/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`,
+          { signal: ac.signal }
+        );
+        const st = await res.json();
+        if (st.active) setCacheStatus(st);
+        if (!st.active || st.done || st.downloadedBytes >= targetByte || st.failed) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      if (!ac.signal.aborted) {
+        setTransmuxOffset(Math.floor(targetSec));
+        setUseTransmux(true);
+      }
+    } catch {
+      // cancelled by newer seek or exit
+    }
+  }
+
+  function scheduleTransmuxSeek(targetSec) {
+    if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
+    const floored = Math.floor(targetSec);
+    setIsBuffering(true);
+    transmuxSeekTimerRef.current = setTimeout(() => {
+      setTransmuxOffset(floored);
+      setUseTransmux(true);
+    }, 260);
+  }
+
+  function lockVisualSeekTime(targetSec) {
+    setPendingVisualTime(targetSec);
+    if (pendingVisualTimerRef.current) clearTimeout(pendingVisualTimerRef.current);
+    pendingVisualTimerRef.current = setTimeout(() => {
+      setPendingVisualTime(null);
+    }, 5000);
+  }
+
+  function clearVisualSeekTime() {
+    if (pendingVisualTimerRef.current) clearTimeout(pendingVisualTimerRef.current);
+    setPendingVisualTime(null);
+  }
+
+  function seekBy(seconds) {
+    const v = videoRef.current;
+    if (!v || Number.isNaN(v.currentTime)) return;
+    const totalDur = duration || probedInfo?.duration || 0;
+    const livePos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
+    const basePos =
+      virtualSeekBaseRef.current !== null ? virtualSeekBaseRef.current : livePos;
+    const next = Math.max(0, basePos + seconds);
+    const target = totalDur > 0 ? Math.min(totalDur, next) : next;
+    virtualSeekBaseRef.current = target;
+    lockVisualSeekTime(target);
+
+    // 1) If target is already in browser's RAM buffer, seek instantly in 0ms!
+    const localTarget = useTransmux ? target - transmuxOffset : target;
+    if (localTarget >= 0 && isTimeInVideoBuffer(v, localTarget)) {
+      if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
+      v.currentTime = localTarget;
+    } else if (useSeekCache && !cacheStatus?.done) {
+      const limitSec = getCacheBufferedLimitSec(totalDur);
+      if (target > limitSec) {
+        if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
+        transmuxSeekTimerRef.current = setTimeout(() => {
+          seekAheadInCache(target, totalDur);
+        }, 260);
+      } else {
+        scheduleTransmuxSeek(target);
+      }
+    } else if (useTransmux) {
+      scheduleTransmuxSeek(target);
+    } else {
+      v.currentTime = target;
+    }
+    seekAccumRef.current += seconds;
+    const totalDelta = seekAccumRef.current;
+    triggerSeekOverlay(target, totalDelta >= 0 ? `+${totalDelta}s` : `${totalDelta}s`);
+    wakeControls();
+  }
+
+  function triggerTouchSeek(side) {
+    if (touchSeekRef.current && touchSeekRef.current.side !== side) {
+      seekAccumRef.current = 0;
+    }
+    seekBy(side === 'right' ? 10 : -10);
+    const nextZone = { side, seconds: Math.abs(seekAccumRef.current) };
+    touchSeekRef.current = nextZone;
+    setTouchSeekZone(nextZone);
+    if (touchSeekTimerRef.current) clearTimeout(touchSeekTimerRef.current);
+    touchSeekTimerRef.current = setTimeout(() => {
+      touchSeekRef.current = null;
+      setTouchSeekZone(null);
+    }, 1400);
+  }
+
+  function handleVideoPointerUp(e) {
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+    lastTouchTimeRef.current = Date.now();
+    if (activeMenu) {
+      setActiveMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRatio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    const activeSide = touchSeekRef.current?.side || null;
+    const side = activeSide
+      ? xRatio < 0.5
+        ? 'left'
+        : 'right'
+      : xRatio <= 0.42
+      ? 'left'
+      : xRatio >= 0.58
+      ? 'right'
+      : 'center';
+
+    const now = Date.now();
+    const prev = lastTapRef.current;
+
+    // Continuous YouTube tap-streak while zone is already active
+    if (activeSide && side !== 'center' && activeSide === side) {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      lastTapRef.current = { time: now, side };
+      triggerTouchSeek(side);
+      return;
+    }
+
+    // Double-tap on left (<=42%) or right (>=58%)
+    if (side !== 'center' && prev.side === side && now - prev.time < 450) {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      lastTapRef.current = { time: now, side };
+      triggerTouchSeek(side);
+      return;
+    }
+
+    lastTapRef.current = { time: now, side };
+    if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+
+    if (side === 'center') {
+      if (controlsVisible) {
+        setControlsVisible(false);
+        if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      } else {
+        wakeControls();
+      }
+      return;
+    }
+
+    singleTapTimerRef.current = setTimeout(() => {
+      if (controlsVisible) {
+        setControlsVisible(false);
+        if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      } else {
+        wakeControls();
+      }
+    }, 280);
+  }
+
+  function handleVideoDoubleClick(e) {
+    if (Date.now() - lastTouchTimeRef.current < 500) return;
+    if (activeMenu) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRatio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    if (xRatio >= 0.58) {
+      triggerTouchSeek('right');
+    } else if (xRatio <= 0.42) {
+      triggerTouchSeek('left');
+    }
+  }
+
+  function handleVideoClick() {
+    if (Date.now() - lastTouchTimeRef.current < 500) return;
+    if (activeMenu) {
+      setActiveMenu(null);
+      return;
+    }
+    togglePlay();
+  }
+
+  function computeSeekFromPointer(clientX) {
+    const bar = seekBarRef.current;
+    const totalDur = duration || probedInfo?.duration || 0;
+    if (!bar || !totalDur) return null;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return { pct: ratio * 100, time: ratio * totalDur };
+  }
+
+  function applySeekToTime(target, deltaLabel = 'Seek') {
+    const v = videoRef.current;
+    if (!v) return;
+    const totalDur = duration || probedInfo?.duration || 0;
+    const localTarget = useTransmux ? target - transmuxOffset : target;
+    lockVisualSeekTime(target);
+
+    if (localTarget >= 0 && isTimeInVideoBuffer(v, localTarget)) {
+      v.currentTime = localTarget;
+    } else if (useSeekCache && !cacheStatus?.done) {
+      const limitSec = getCacheBufferedLimitSec(totalDur);
+      if (target > limitSec) {
+        seekAheadInCache(target, totalDur);
+      } else {
+        const floored = Math.floor(target);
+        if (floored !== Math.floor(transmuxOffset) || !useTransmux) {
+          setIsBuffering(true);
+          setTransmuxOffset(floored);
+          setUseTransmux(true);
+        }
+      }
+    } else if (useTransmux) {
+      const floored = Math.floor(target);
+      if (floored !== Math.floor(transmuxOffset)) {
+        setIsBuffering(true);
+        setTransmuxOffset(floored);
+      }
+    } else {
+      v.currentTime = target;
+    }
+    triggerSeekOverlay(target, deltaLabel);
+    wakeControls();
+  }
+
+  function handleSeekPointerDown(e) {
+    e.preventDefault();
+    wakeControls();
+    const res = computeSeekFromPointer(e.clientX);
+    if (!res) return;
+    setIsScrubbing(true);
+    setHoverSeek(res);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }
+
+  function handleSeekPointerMove(e) {
+    const res = computeSeekFromPointer(e.clientX);
+    if (!res) return;
+    setHoverSeek(res);
+  }
+
+  function handleSeekPointerUp(e) {
+    if (!isScrubbing) return;
+    setIsScrubbing(false);
+    const res = computeSeekFromPointer(e.clientX);
+    if (res) {
+      const v = videoRef.current;
+      const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
+      const deltaSec = Math.round(res.time - currentPos);
+      const label = deltaSec >= 0 ? `+${deltaSec}s` : `${deltaSec}s`;
+      seekAccumRef.current = 0;
+      applySeekToTime(res.time, label);
+    }
+    if (e.pointerType !== 'mouse') {
+      setHoverSeek(null);
+    }
+  }
+
+  const showLiveBadge = useCallback((prefix, value) => {
+    setLiveBadge({ prefix, value });
+    if (liveBadgeTimerRef.current) clearTimeout(liveBadgeTimerRef.current);
+    liveBadgeTimerRef.current = setTimeout(() => setLiveBadge(null), 1600);
+  }, []);
+
+  function setSpeedValue(speed) {
+    setPlaybackRate(speed);
+    if (videoRef.current) videoRef.current.playbackRate = speed;
+    showLiveBadge('SPD', speed === 1 ? 'Normal' : `${speed}×`);
+    setActiveMenu(null);
+  }
+
+  function showScreenModePill(fitVal, arVal, cropVal) {
+    const ratioPart = cropVal !== 'None' ? cropVal : arVal !== 'Default' ? arVal : '';
+    const label = ratioPart ? `${fitVal.toUpperCase()} · ${ratioPart}` : fitVal.toUpperCase();
+    showLiveBadge('SCR', label);
+  }
+
+  function resetSubtitleDefaults() {
+    setSubFont('Default');
+    setSubFontSize(115);
+    setSubBgOpacity(0);
+    setSubShadowBlur(0);
+    setSubOutlineWidth(2.5);
+    setSubFromBottom(0);
+  }
+
+  async function togglePiP() {
+    const v = videoRef.current;
+    if (!v) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (v.requestPictureInPicture) {
+        await v.requestPictureInPicture();
+      }
+    } catch {
+      showToast('Picture-in-Picture is not supported here');
+    }
+  }
+
+  function toggleFullscreen() {
+    const el = stageRef.current;
+    const vid = videoRef.current;
+    if (!el) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      try {
+        window.screen?.orientation?.unlock?.();
+      } catch {
+        // ignore
+      }
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      } else if (document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen()
+        .then(() => {
+          try {
+            window.screen?.orientation?.lock?.('landscape').catch(() => {});
+          } catch {
+            // ignore
+          }
+        })
+        .catch(() => {
+          vid?.webkitEnterFullscreen?.();
+        });
+    } else if (el.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+    } else if (vid?.webkitEnterFullscreen) {
+      vid.webkitEnterFullscreen();
+    }
+  }
+
+  async function copyVlcUrl() {
+    const target = streamUrl || baseStreamPath;
+    if (!target) return;
+    const full = `${window.location.origin}${target}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(full);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = full;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast('Stream URL copied! Paste in VLC → Open Network Stream');
+    } catch {
+      showToast('Copy failed — browser ne clipboard block kiya');
+    }
+    setActiveMenu(null);
+  }
+
+  function triggerDownloadUrl(downloadUrl, label) {
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`Downloading ${label}...`);
+    setActiveMenu(null);
+  }
+
+  function selectAudioTrack(track) {
+    if (track.index === selectedAudioIdx && (useTransmux || track.index === 0)) {
+      setActiveMenu(null);
+      return;
+    }
+    const v = videoRef.current;
+    const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
+    setIsBuffering(true);
+    setSelectedAudioIdx(track.index);
+    const trackCodec = (track.codec || '').toUpperCase();
+    const needsAudioTransmux =
+      track.index !== 0 ||
+      useSeekCache ||
+      ['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(trackCodec);
+    if (!needsAudioTransmux) {
+      pendingRestoreTimeRef.current = currentPos;
+      setTransmuxOffset(0);
+      setUseTransmux(false);
+    } else {
+      pendingRestoreTimeRef.current = 0;
+      setTransmuxOffset(currentPos);
+      setUseTransmux(true);
+    }
+    showLiveBadge('AUD', track.code || track.label);
+    setActiveMenu(null);
+  }
+
+  function selectBufferMode(nextMode) {
+    if (nextMode === bufferMode) {
+      setActiveMenu(null);
+      return;
+    }
+    const v = videoRef.current;
+    const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
+
+    // Update dynamic byte window (~2m for Auto, ~45s for Data Saver) based on real bitrate
+    if (mediaInfo?.url && useSeekCache) {
+      const activeBytes = activeEntry ? activeEntry.uncompressedSize : mediaInfo.size || 0;
+      const dur = totalDuration || 0;
+      const bytesPerSec =
+        probedInfo?.video?.bitrate > 0
+          ? probedInfo.video.bitrate / 8
+          : activeBytes > 0 && dur > 0
+          ? activeBytes / dur
+          : 350 * 1024;
+      const targetSec = nextMode === 'saver' ? 45 : 120;
+      const maxAheadBytes = Math.max(
+        6 * 1024 * 1024,
+        Math.min(60 * 1024 * 1024, Math.round(bytesPerSec * targetSec))
+      );
+      fetch('/api/cache-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: mediaInfo.url, maxAheadBytes }),
+      }).catch(() => {});
+    }
+
+    if (hlsRef.current) {
+      hlsRef.current.config.maxBufferLength = nextMode === 'saver' ? 45 : 120;
+      hlsRef.current.config.maxMaxBufferLength = nextMode === 'saver' ? 60 : 180;
+    } else if (!useTransmux && !forceTranscode) {
+      pendingRestoreTimeRef.current = currentPos;
+    }
+
+    bufferModeRef.current = nextMode;
+    setBufferMode(nextMode);
+    showLiveBadge('BUF', nextMode === 'saver' ? 'DATA SAVER · 45s' : 'AUTO · 2m');
+    setActiveMenu(null);
+  }
+
+  function selectEpisode(idx) {
+    if (idx < 0 || idx >= playableEntries.length || idx === activeIndex) return;
+    if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+    seekAccumRef.current = 0;
+    touchSeekRef.current = null;
+    setTouchSeekZone(null);
+    clearVisualSeekTime();
+    setIsBuffering(true);
+    setCurrentTime(0);
+    setDuration(0);
+    knownDurationRef.current = 0;
+    setBufferedEnd(0);
+    setSelectedSubUrl('');
+    setParsedCues([]);
+    setSelectedAudioIdx(0);
+    setUseTransmux(false);
+    setForceTranscode(false);
+    setTransmuxOffset(0);
+    setDetectedResolution('');
+    setActiveIndex(idx);
+  }
+
+  function goPrevEpisode() {
+    if (activeIndex > 0) selectEpisode(activeIndex - 1);
+  }
+
+  function goNextEpisode() {
+    if (activeIndex + 1 < playableEntries.length) selectEpisode(activeIndex + 1);
+  }
+
+  function handleSubtitleUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const vtt = file.name.toLowerCase().endsWith('.srt') ? srtTextToVtt(text) : text;
+      const blob = new Blob([vtt], { type: 'text/vtt' });
+      const blobUrl = URL.createObjectURL(blob);
+      setCustomSubTrack((prev) => {
+        if (prev?.url?.startsWith('blob:')) URL.revokeObjectURL(prev.url);
+        return { name: file.name, url: blobUrl };
+      });
+      setSubtitleEnabled(true);
+      showToast(`Subtitle loaded: ${file.name}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  }
+
+  const { frameStyle, videoStyle } = useMemo(() => {
+    const ratioMap = {
+      Default: null,
+      '4:3': '4 / 3',
+      '16:9': '16 / 9',
+      '16:10': '16 / 10',
+      '21:9': '21 / 9',
+      '5:4': '5 / 4',
+    };
+
+    const activeRatio =
+      cropRatio !== 'None' ? ratioMap[cropRatio] : ratioMap[aspectRatio];
+
+    const fStyle = activeRatio
+      ? {
+          aspectRatio: activeRatio,
+          width: '100%',
+          height: '100%',
+        }
+      : {
+          width: '100%',
+          height: '100%',
+        };
+
+    let objectFit = 'contain';
+    let transform = 'none';
+
+    if (cropRatio !== 'None') {
+      objectFit = 'cover';
+    } else if (screenFit === 'Crop') {
+      objectFit = 'cover';
+      if (!activeRatio) transform = 'scale(1.16)';
+    } else if (screenFit === 'Stretch') {
+      objectFit = 'fill';
+      if (!activeRatio) transform = 'scale(1.15, 1.0)';
+    } else {
+      objectFit = activeRatio ? 'fill' : 'contain';
+    }
+
+    return {
+      frameStyle: fStyle,
+      videoStyle: {
+        width: '100%',
+        height: '100%',
+        objectFit,
+        transform,
+      },
+    };
+  }, [screenFit, aspectRatio, cropRatio]);
+
+  const subFontFamilyCss = useMemo(() => {
+    switch (subFont) {
+      case 'Sans':
+        return 'Arial, Helvetica, sans-serif';
+      case 'Serif':
+        return 'Georgia, Times New Roman, serif';
+      case 'Mono':
+        return 'Consolas, Courier New, monospace';
+      case 'Rounded':
+        return 'ui-rounded, Trebuchet MS, sans-serif';
+      default:
+        return 'inherit';
+    }
+  }, [subFont]);
+
+  if (!mediaInfo) {
+    return (
+      <main
+        className="launcher"
+        onClick={() => {
+          if (historyOpen) {
+            setHistoryOpen(false);
+            setHistorySelectMode(false);
+            setSelectedHistoryUrls([]);
+          }
+        }}
+      >
+        <div className="launcher-top-right" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="history-btn"
+            onClick={() => {
+              setHistoryOpen((v) => {
+                if (v) {
+                  setHistorySelectMode(false);
+                  setSelectedHistoryUrls([]);
+                }
+                return !v;
+              });
+            }}
+          >
+            <IconHistory size={16} />
+            <span>History</span>
+          </button>
+
+          {historyOpen && (
+            <div className="history-panel">
+              <div className="pop-header">
+                <span>RECENTLY WATCHED</span>
+                {watchHistory.length > 0 && (
+                  <div className="history-hdr-actions">
+                    {!historySelectMode ? (
+                      <button
+                        type="button"
+                        className="history-hdr-btn"
+                        onClick={() => {
+                          setHistorySelectMode(true);
+                          setSelectedHistoryUrls([]);
+                        }}
+                      >
+                        Select
+                      </button>
+                    ) : (
+                      <>
+                        {selectedHistoryUrls.length > 0 && (
+                          <button
+                            type="button"
+                            className="history-hdr-btn amber"
+                            onClick={() => {
+                              const delSet = new Set(selectedHistoryUrls);
+                              const remaining = watchHistory.filter((h) => !delSet.has(h.url));
+                              setWatchHistory(remaining);
+                              setHistoryThumbs((prev) => {
+                                const next = { ...prev };
+                                for (const u of selectedHistoryUrls) {
+                                  if (next[u]) {
+                                    URL.revokeObjectURL(next[u]);
+                                    delete next[u];
+                                  }
+                                }
+                                return next;
+                              });
+                              if (remaining.length === 0) {
+                                localStorage.removeItem('streamvault_history');
+                                clearAllThumbs();
+                              } else {
+                                localStorage.setItem(
+                                  'streamvault_history',
+                                  JSON.stringify(remaining)
+                                );
+                                deleteThumbBlobs(selectedHistoryUrls);
+                              }
+                              setSelectedHistoryUrls([]);
+                              setHistorySelectMode(false);
+                            }}
+                          >
+                            Clear ({selectedHistoryUrls.length})
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="history-hdr-btn"
+                          onClick={() => {
+                            setHistorySelectMode(false);
+                            setSelectedHistoryUrls([]);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+              {watchHistory.length === 0 ? (
+                <div className="pop-item" style={{ color: 'var(--muted)', cursor: 'default' }}>
+                  <span>Abhi tak koi watch history nahi hai</span>
+                </div>
+              ) : (
+                <div className="history-list">
+                  {watchHistory.map((item) => {
+                    const thumbUrl = historyThumbs[item.url];
+                    const isChecked = selectedHistoryUrls.includes(item.url);
+                    const progressPct =
+                      item.duration > 0 && item.lastTime > 0
+                        ? Math.min(100, Math.round((item.lastTime / item.duration) * 100))
+                        : 0;
+                    return (
+                      <button
+                        key={item.url}
+                        type="button"
+                        className={`history-item ${historySelectMode && isChecked ? 'selected' : ''}`}
+                        onClick={() => {
+                          if (historySelectMode) {
+                            setSelectedHistoryUrls((prev) =>
+                              prev.includes(item.url)
+                                ? prev.filter((u) => u !== item.url)
+                                : [...prev, item.url]
+                            );
+                            return;
+                          }
+                          loadStreamFromUrl(
+                            item.url,
+                            item.episodeIndex || 0,
+                            item.lastTime || 0
+                          );
+                        }}
+                      >
+                        {historySelectMode && (
+                          <span className={`history-check ${isChecked ? 'checked' : ''}`}>
+                            {isChecked ? '✓' : ''}
+                          </span>
+                        )}
+                        <div className="history-thumb">
+                          {thumbUrl ? (
+                            <img src={thumbUrl} alt={item.title} />
+                          ) : (
+                            <IconPlay size={16} />
+                          )}
+                          {progressPct > 0 && (
+                            <div className="history-progress-track">
+                              <div
+                                className="history-progress-fill"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="history-item-title">{item.title}</div>
+                          <div className="history-item-meta">
+                            <span className="history-badge">
+                              {item.kind === 'zip' ? 'ZIP SERIES' : 'VIDEO'}
+                            </span>
+                            {item.episodeLabel && <span>· {item.episodeLabel}</span>}
+                            {item.lastTime > 0 && (
+                              <span>· {formatTime(item.lastTime)}</span>
+                            )}
+                            <span>· {formatRelativeTime(item.updatedAt)}</span>
+                          </div>
+                        </div>
+                        {!historySelectMode && <IconPlay size={14} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="launcher-card">
+          <div className="launcher-brand">
+            <div className="launcher-logo">
+              <IconPlay size={20} />
+            </div>
+            <div>
+              <h1>StreamVault OTT Player</h1>
+              <p>Direct Movie, Series &amp; .ZIP Cloud Streaming (Seekable)</p>
+            </div>
+          </div>
+
+          <form className="launcher-form" onSubmit={handleInspect}>
+            <input
+              className="launcher-input"
+              type="url"
+              placeholder="Paste direct download link (.mp4, .mkv, .zip)..."
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              required
+            />
+            <button className="launcher-btn" type="submit" disabled={loading}>
+              {loading ? 'Loading...' : 'Watch Now'}
+            </button>
+          </form>
+
+          {error && <div className="launcher-error">{error}</div>}
+
+          <div className="launcher-tips">
+            • Direct video links aur `.zip` series archives bina poora download kiye stream
+            honge.<br />
+            • Agar server seek support nahi karta toh Smart Seek Cache automatically chalu ho
+            jayega.
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const displayTitle = activeEntry
+    ? activeEntry.meta.title
+    : (mediaInfo.filename || 'Video Stream').replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ');
+
+  const seMatch = (activeFilename || '').match(/S(\d{1,2})\s*[.\-_ ]*E(\d{1,3})/i);
+  const episodeTag = seMatch
+    ? `S${seMatch[1].padStart(2, '0')}E${seMatch[2].padStart(2, '0')}`
+    : activeEntry
+    ? activeEntry.meta.code
+    : '';
+
+  const probedLanguages =
+    probedInfo?.audioTracks?.length > 0
+      ? Array.from(
+          new Set(probedInfo.audioTracks.map((t) => t.language).filter(Boolean))
+        ).join(', ')
+      : '';
+  const headerAudioDisplay = probedLanguages || activeAudioLabel;
+
+  const subMeta = episodeTag
+    ? episodeTag
+    : `${formatBytes(mediaInfo.size)}${
+        cacheStatus?.totalBytes
+          ? ` · Buffered ${Math.round(
+              (cacheStatus.downloadedBytes / cacheStatus.totalBytes) * 100
+            )}%`
+          : ''
+      }`;
+
+  const displayTime = useTransmux ? transmuxOffset + currentTime : currentTime;
+  const visualTime =
+    isScrubbing && hoverSeek
+      ? hoverSeek.time
+      : pendingVisualTime !== null
+      ? pendingVisualTime
+      : displayTime;
+  const totalDuration = Math.max(
+    probedInfo?.duration || 0,
+    knownDurationRef.current,
+    !useTransmux && duration && Number.isFinite(duration) ? duration : 0
+  );
+  const playedPct = totalDuration > 0 ? Math.min(100, (visualTime / totalDuration) * 100) : 0;
+  const bufferPct =
+    totalDuration > 0 && (isHlsMode || !cacheStatus?.totalBytes)
+      ? Math.min(100, ((useTransmux ? transmuxOffset + bufferedEnd : bufferedEnd) / totalDuration) * 100)
+      : cacheStatus?.totalBytes > 0
+      ? Math.min(100, (cacheStatus.downloadedBytes / cacheStatus.totalBytes) * 100)
+      : 0;
+
+  const seekPillPct =
+    seekOverlay && totalDuration > 0
+      ? Math.min(100, (seekOverlay.time / totalDuration) * 100)
+      : playedPct;
+
+  const realResolution =
+    detectedResolution ||
+    (probedInfo?.video?.height ? `${probedInfo.video.height}p` : '1080p');
+  const realCodec = probedInfo?.video?.codec || 'SOURCE';
+  const activeSizeBytes = activeEntry ? activeEntry.uncompressedSize : mediaInfo?.size || 0;
+  const rawBitrate =
+    probedInfo?.video?.bitrate > 0
+      ? probedInfo.video.bitrate
+      : activeSizeBytes > 0 && totalDuration > 0
+      ? (activeSizeBytes * 8) / totalDuration
+      : 0;
+  const realBitrateMbps = rawBitrate > 0 ? (rawBitrate / 1_000_000).toFixed(1) : null;
+
+  const activeCueText =
+    subtitleEnabled && parsedCues.length > 0
+      ? findCueAtTime(parsedCues, displayTime)
+      : '';
+
+  return (
+    <div
+      ref={stageRef}
+      className="ott-stage"
+      onMouseMove={wakeControls}
+      onPointerDown={wakeControls}
+      onClick={() => {
+        if (activeMenu) setActiveMenu(null);
+      }}
+    >
+      <div
+        className="ott-video-box"
+        onPointerUp={handleVideoPointerUp}
+        onClick={handleVideoClick}
+        onDoubleClick={handleVideoDoubleClick}
+      >
+        <div className="ott-video-frame" style={frameStyle}>
+          <video
+            ref={videoRef}
+            className="ott-video"
+            style={videoStyle}
+            src={isHlsMode ? undefined : streamUrl || undefined}
+            autoPlay
+            playsInline
+            onLoadStart={() => setIsBuffering(true)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => {
+              setPlaying(false);
+              persistProgressAndThumb(false);
+            }}
+            onWaiting={() => setIsBuffering(true)}
+            onSeeking={() => setIsBuffering(true)}
+            onSeeked={() => {
+              setIsBuffering(false);
+              clearVisualSeekTime();
+            }}
+            onLoadedData={() => {
+              setIsBuffering(false);
+              if (!sessionBrightThumbRef.current) {
+                setTimeout(() => persistProgressAndThumb(true), 1200);
+              }
+            }}
+            onCanPlay={(e) => {
+              setIsBuffering(false);
+              if (useTransmux && e.currentTarget.paused) {
+                e.currentTarget.play().catch(() => {});
+              }
+            }}
+            onPlaying={() => {
+              setIsBuffering(false);
+              clearVisualSeekTime();
+            }}
+            onTimeUpdate={(e) => {
+              const v = e.currentTarget;
+              setCurrentTime(v.currentTime);
+              if (isBuffering && v.readyState >= 3 && !v.paused) {
+                setIsBuffering(false);
+              }
+              if (pendingVisualTime !== null) {
+                const nowDisplay = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
+                if (Math.abs(nowDisplay - pendingVisualTime) < 2.5) {
+                  clearVisualSeekTime();
+                }
+              }
+              if (v.buffered.length > 0) {
+                const endSec = v.buffered.end(v.buffered.length - 1);
+                if (Math.abs(endSec - bufferedEnd) >= 0.8 || endSec === 0) {
+                  setBufferedEnd(endSec);
+                }
+              }
+              if (!sessionBrightThumbRef.current && v.currentTime > 12) {
+                persistProgressAndThumb(true);
+              }
+              const now = Date.now();
+              if (now - lastProgressWriteRef.current > 10000) {
+                lastProgressWriteRef.current = now;
+                persistProgressAndThumb(false);
+              }
+            }}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (!useTransmux && Number.isFinite(v.duration) && v.duration > 5) {
+                setDuration(v.duration);
+                knownDurationRef.current = v.duration;
+              } else if (!useTransmux && Number.isFinite(v.duration)) {
+                setDuration(v.duration);
+              }
+              v.playbackRate = playbackRate;
+              if (pendingRestoreTimeRef.current > 0 && !useTransmux) {
+                v.currentTime = pendingRestoreTimeRef.current;
+                pendingRestoreTimeRef.current = 0;
+              }
+              if (v.videoHeight) {
+                setDetectedResolution(`${v.videoHeight}p`);
+              }
+            }}
+            onEnded={() => {
+              if (autoSkip && mediaInfo.kind === 'zip' && activeIndex + 1 < playableEntries.length) {
+                goNextEpisode();
+              }
+            }}
+            onError={(e) => {
+              const errCode = e.currentTarget?.error?.code;
+              if (!forceTranscode && (errCode === 3 || errCode === 4 || !useTransmux)) {
+                setIsBuffering(true);
+                setForceTranscode(true);
+                setUseTransmux(true);
+                showToast('Codec convert ho raha hai (Live H.264)...');
+                return;
+              }
+              setIsBuffering(false);
+              if (useTransmux && !forceTranscode) {
+                setUseTransmux(false);
+                setSelectedAudioIdx(0);
+                showToast('Audio transmux fail hua — original track par wapas shift kiya gaya');
+              } else {
+                showToast(
+                  'Browser codec play nahi kar pa raha — Top-right Share icon se VLC URL copy karein!'
+                );
+              }
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Synced Custom Subtitle Overlay */}
+      {subtitleEnabled && activeCueText && (
+        <div
+          className="ott-subtitle-overlay"
+          style={{
+            bottom: `${11 + subFromBottom}%`,
+            fontFamily: subFontFamilyCss,
+            fontSize: `${Math.round((subFontSize / 100) * 19)}px`,
+            background: `rgba(0, 0, 0, ${subBgOpacity / 100})`,
+            color: '#fff',
+            textShadow: `0 0 ${subShadowBlur}px rgba(0,0,0,0.95), 0 0 ${subOutlineWidth}px #000, 0 1px ${subOutlineWidth}px #000`,
+          }}
+        >
+          {activeCueText}
+        </div>
+      )}
+
+      {/* Gradients */}
+      <div className={`ott-grad-top ${controlsVisible ? '' : 'ott-hidden'}`} />
+      <div className={`ott-grad-bottom ${controlsVisible ? '' : 'ott-hidden'}`} />
+
+      {toast && <div className="ott-toast">{toast}</div>}
+
+      {/* Top Header */}
+      <div
+        className={`ott-top ${controlsVisible ? '' : 'ott-hidden'}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="ott-top-left">
+          <button
+            type="button"
+            className="circle-btn"
+            title="Back to Link Loader"
+            onClick={async () => {
+              await Promise.race([
+                persistProgressAndThumb(true),
+                new Promise((r) => setTimeout(r, 150)),
+              ]);
+              if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+              if (mediaInfo?.url && useSeekCache) {
+                fetch(`/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`, {
+                  method: 'DELETE',
+                }).catch(() => {});
+              }
+              if (hlsSessionIdRef.current) {
+                fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
+                  method: 'DELETE',
+                }).catch(() => {});
+                hlsSessionIdRef.current = '';
+              }
+              setMediaInfo(null);
+              setEntries([]);
+              setActiveMenu(null);
+            }}
+          >
+            <IconBack />
+          </button>
+          <div className="ott-title-wrap">
+            <div className="ott-title">{displayTitle}</div>
+            <div className="ott-sub">
+              {subMeta} · <span>{headerAudioDisplay}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="ott-top-right">
+          <button
+            type="button"
+            className="circle-btn"
+            title="Episodes"
+            onClick={() =>
+              setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')
+            }
+          >
+            <IconEpisodes />
+          </button>
+          <button
+            type="button"
+            className="circle-btn"
+            title="Download"
+            onClick={() => {
+              setDownloadChoice('current');
+              setDlDropdownOpen(false);
+              setActiveMenu(activeMenu === 'download' ? null : 'download');
+            }}
+          >
+            <IconDownload />
+          </button>
+        </div>
+      </div>
+
+      {/* CENTERED DOWNLOAD MODAL */}
+      {activeMenu === 'download' && (() => {
+        const isZip = mediaInfo.kind === 'zip';
+        let selectedName = displayTitle;
+        let selectedSize = mediaInfo.size;
+        let selectedUrl = `/api/proxy?url=${encodeURIComponent(
+          mediaInfo.url
+        )}&name=${encodeURIComponent(mediaInfo.filename || 'video.mp4')}&download=1`;
+
+        let selectedTag = 'FILE';
+        let selectedLabel = displayTitle;
+        if (isZip) {
+          if (downloadChoice === 'zip') {
+            selectedTag = 'ZIP';
+            selectedName = mediaInfo.filename || 'Full .ZIP Archive';
+            selectedLabel = 'Full .ZIP Archive';
+            selectedSize = mediaInfo.size;
+            selectedUrl = `/api/proxy?url=${encodeURIComponent(
+              mediaInfo.url
+            )}&name=${encodeURIComponent(mediaInfo.filename || 'archive.zip')}&download=1`;
+          } else {
+            const epIdx = downloadChoice.startsWith('ep:')
+              ? Number(downloadChoice.slice(3))
+              : activeIndex;
+            const ep = playableEntries[epIdx] || activeEntry || playableEntries[0];
+            if (ep) {
+              selectedTag = ep.meta.code || 'EP';
+              selectedName = `${ep.meta.code} · ${ep.meta.title}`;
+              selectedLabel = ep.meta.title || ep.name;
+              selectedSize = ep.uncompressedSize;
+              selectedUrl = `${buildZipEntryUrl(mediaInfo.url, ep, false)}&download=1`;
+            }
+          }
+        }
+
+        return (
+          <div
+            className="ott-modal-backdrop"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDlDropdownOpen(false);
+              setActiveMenu(null);
+            }}
+          >
+            <div
+              className="ott-dl-modal"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (dlDropdownOpen) setDlDropdownOpen(false);
+              }}
+            >
+              <div className="pop-header">
+                <span>DOWNLOAD</span>
+                <button
+                  type="button"
+                  className="pop-close"
+                  onClick={() => {
+                    setDlDropdownOpen(false);
+                    setActiveMenu(null);
+                  }}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              <div className="dl-body">
+                {isZip && (
+                  <>
+                    <div className="dl-label-row">
+                      <span>Select Episode or Archive</span>
+                      <span>{playableEntries.length} Episodes</span>
+                    </div>
+                    <div
+                      className="dl-dropdown-wrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className={`dl-trigger ${dlDropdownOpen ? 'open' : ''}`}
+                        onClick={() => setDlDropdownOpen((v) => !v)}
+                      >
+                        <div className="dl-trigger-left">
+                          <span className="dl-tag">{selectedTag}</span>
+                          <span className="dl-trigger-text">{selectedLabel}</span>
+                        </div>
+                        <div className="dl-trigger-right">
+                          <span className="dl-trigger-size">{formatBytes(selectedSize)}</span>
+                          <span className="dl-trigger-chev">
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="m6 9 6 6 6-6" />
+                            </svg>
+                          </span>
+                        </div>
+                      </button>
+
+                      {dlDropdownOpen && (
+                        <div className="dl-menu">
+                          <div className="dl-menu-scroll">
+                            {activeEntry && (
+                              <button
+                                type="button"
+                                className={`dl-option ${downloadChoice === 'current' ? 'active' : ''}`}
+                                onClick={() => {
+                                  setDownloadChoice('current');
+                                  setDlDropdownOpen(false);
+                                }}
+                              >
+                                <div className="dl-option-left">
+                                  <span className="dl-opt-code">{activeEntry.meta.code}</span>
+                                  <span className="dl-opt-title">Current Episode</span>
+                                </div>
+                                <div className="dl-option-right">
+                                  <span className="dl-opt-size">
+                                    {formatBytes(activeEntry.uncompressedSize)}
+                                  </span>
+                                  {downloadChoice === 'current' && (
+                                    <span className="dl-opt-check">✓</span>
+                                  )}
+                                </div>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              className={`dl-option ${downloadChoice === 'zip' ? 'active' : ''}`}
+                              onClick={() => {
+                                setDownloadChoice('zip');
+                                setDlDropdownOpen(false);
+                              }}
+                            >
+                              <div className="dl-option-left">
+                                <span className="dl-opt-code">ZIP</span>
+                                <span className="dl-opt-title">Full .ZIP Archive</span>
+                              </div>
+                              <div className="dl-option-right">
+                                <span className="dl-opt-size">{formatBytes(mediaInfo.size)}</span>
+                                {downloadChoice === 'zip' && (
+                                  <span className="dl-opt-check">✓</span>
+                                )}
+                              </div>
+                            </button>
+
+                            <div className="dl-menu-divider" />
+
+                            {playableEntries.map((item) => {
+                              const val = `ep:${item.globalIndex}`;
+                              const isSel = downloadChoice === val;
+                              return (
+                                <button
+                                  key={item.name}
+                                  type="button"
+                                  className={`dl-option ${isSel ? 'active' : ''}`}
+                                  onClick={() => {
+                                    setDownloadChoice(val);
+                                    setDlDropdownOpen(false);
+                                  }}
+                                >
+                                  <div className="dl-option-left">
+                                    <span className="dl-opt-code">{item.meta.code}</span>
+                                    <span className="dl-opt-title">{item.meta.title}</span>
+                                  </div>
+                                  <div className="dl-option-right">
+                                    <span className="dl-opt-size">
+                                      {formatBytes(item.uncompressedSize)}
+                                    </span>
+                                    {isSel && <span className="dl-opt-check">✓</span>}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <div className="dl-summary-box">
+                  <div className="dl-summary-meta">
+                    <span className="dl-summary-sub">Ready to Download</span>
+                    <span className="dl-summary-name">{selectedName}</span>
+                  </div>
+                  <span className="dl-summary-size">{formatBytes(selectedSize)}</span>
+                </div>
+              </div>
+
+              <div className="dl-footer">
+                <button
+                  type="button"
+                  className="dl-btn-share"
+                  onClick={copyVlcUrl}
+                >
+                  <IconShare size={15} />
+                  <span>Share</span>
+                </button>
+
+                <div className="dl-footer-right">
+                  <button
+                    type="button"
+                    className="dl-btn-cancel"
+                    onClick={() => {
+                      setDlDropdownOpen(false);
+                      setActiveMenu(null);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="dl-btn-primary"
+                    onClick={() => {
+                      setDlDropdownOpen(false);
+                      triggerDownloadUrl(selectedUrl, selectedName);
+                    }}
+                  >
+                    Download Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* YouTube-Style Touch Double-Tap Seek Overlay (Left / Right) */}
+      {touchSeekZone && (
+        <div className={`yt-seek-zone ${touchSeekZone.side}`}>
+          <div className="yt-seek-chevrons">
+            {touchSeekZone.side === 'right' ? (
+              <>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M2 2l8 8-8 8z" />
+                </svg>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M2 2l8 8-8 8z" />
+                </svg>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M2 2l8 8-8 8z" />
+                </svg>
+              </>
+            ) : (
+              <>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M10 2L2 10l8 8z" />
+                </svg>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M10 2L2 10l8 8z" />
+                </svg>
+                <svg className="yt-chev" viewBox="0 0 12 20" fill="currentColor">
+                  <path d="M10 2L2 10l8 8z" />
+                </svg>
+              </>
+            )}
+          </div>
+          <span className="yt-seek-label">
+            {touchSeekZone.side === 'right' ? '+' : '-'}
+            {touchSeekZone.seconds} seconds
+          </span>
+        </div>
+      )}
+
+      {/* Buffering Spinner + Loading... OR Center Play/Pause */}
+      {isBuffering ? (
+        <div className="ott-loader-wrap">
+          <div className="ott-spinner" />
+          <div className="ott-loading-text">
+            Loading
+            <span className="ott-dot">.</span>
+            <span className="ott-dot">.</span>
+            <span className="ott-dot">.</span>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`ott-center-play ${controlsVisible || !playing ? '' : 'ott-hidden'}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePlay();
+          }}
+        >
+          {playing ? <IconPause size={44} /> : <IconPlay size={44} />}
+        </button>
+      )}
+
+      {/* Live Alert Pill (SPD 1.75x / SCR STRETCH · 16:9 / VOL 80%) */}
+      {liveBadge && (
+        <div className="scr-toast-pill">
+          <span>{liveBadge.prefix}</span>
+          <span>{liveBadge.value}</span>
+        </div>
+      )}
+
+      {/* Vertical Volume HUD (Image 2 style on ArrowUp / ArrowDown) */}
+      {volHudPct !== null && (
+        <div className="ott-vol-hud">
+          <span className="ott-vol-hud-pct">{volHudPct}%</span>
+          <div className="ott-vol-hud-track">
+            <div className="ott-vol-hud-fill" style={{ height: `${volHudPct}%` }} />
+          </div>
+          <span className="ott-vol-hud-label">VOL</span>
+        </div>
+      )}
+
+      {/* Seek / Forward Pill ONLY when seeking */}
+      {seekOverlay && (
+        <div className="seek-toast-pill">
+          <span className="seek-pill-time">{formatTime(seekOverlay.time)}</span>
+          <div className="seek-pill-bar">
+            <div className="seek-pill-fill" style={{ width: `${seekPillPct}%` }} />
+            <div className="seek-pill-dot" style={{ left: `${seekPillPct}%` }} />
+          </div>
+          <span className="seek-pill-delta">{seekOverlay.deltaLabel}</span>
+        </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div
+        className={`ott-bottom ${controlsVisible ? '' : 'ott-hidden'}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="ott-pills-row">
+          <button
+            type="button"
+            className="pill-btn"
+            disabled={mediaInfo.kind !== 'zip' || activeIndex <= 0}
+            onClick={goPrevEpisode}
+          >
+            <IconPrev /> Prev
+          </button>
+
+          <div className="ott-pills-right">
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => setAutoSkip((v) => !v)}
+            >
+              <span className={autoSkip ? 'dot-amber' : 'dot-muted'} />
+              Auto skip
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              disabled={
+                mediaInfo.kind !== 'zip' || activeIndex + 1 >= playableEntries.length
+              }
+              onClick={goNextEpisode}
+            >
+              Next <IconNext />
+            </button>
+          </div>
+        </div>
+
+        <div className="ott-time-row">
+          <span>{formatTime(visualTime)}</span>
+          <span>{formatTime(totalDuration)}</span>
+        </div>
+
+        <div
+          ref={seekBarRef}
+          className="ott-seek-wrap"
+          onPointerDown={handleSeekPointerDown}
+          onPointerMove={handleSeekPointerMove}
+          onPointerUp={handleSeekPointerUp}
+          onPointerCancel={handleSeekPointerUp}
+          onPointerLeave={() => {
+            if (!isScrubbing) setHoverSeek(null);
+          }}
+        >
+          {hoverSeek && (
+            <div className="ott-seek-tooltip" style={{ left: `${hoverSeek.pct}%` }}>
+              {formatTime(hoverSeek.time)}
+            </div>
+          )}
+          <div className="ott-seek-track">
+            <div className="ott-seek-buffer" style={{ width: `${bufferPct}%` }} />
+            <div
+              className="ott-seek-played"
+              style={{ width: `${isScrubbing && hoverSeek ? hoverSeek.pct : playedPct}%` }}
+            />
+            <div
+              className="ott-seek-thumb"
+              style={{
+                left: `${isScrubbing && hoverSeek ? hoverSeek.pct : playedPct}%`,
+                opacity: isScrubbing ? 1 : undefined,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="ott-controls">
+          <div className="ott-ctrl-left">
+            <button type="button" className="ctrl-btn" onClick={togglePlay}>
+              {playing ? <IconPause size={17} /> : <IconPlay size={17} />}
+            </button>
+
+            <div className="vol-wrap">
+              <button type="button" className="ctrl-btn" onClick={toggleMute}>
+                {muted || volume === 0 ? <IconMute /> : <IconVolume />}
+              </button>
+              <div className="vol-slider-box">
+                <input
+                  className="vol-slider"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={muted ? 0 : volume}
+                  onChange={(e) => handleVolumeChange(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="ctrl-btn"
+              title="Back 10s"
+              onClick={() => {
+                setSeekBtnKick((k) => ({ ...k, back: k.back + 1 }));
+                triggerTouchSeek('left');
+              }}
+            >
+              <span
+                key={`back-${seekBtnKick.back}`}
+                className={seekBtnKick.back > 0 ? 'ctrl-seek-kick-back' : undefined}
+              >
+                <IconSeekBack10 size={19} />
+              </span>
+            </button>
+            <button
+              type="button"
+              className="ctrl-btn"
+              title="Forward 10s"
+              onClick={() => {
+                setSeekBtnKick((k) => ({ ...k, fwd: k.fwd + 1 }));
+                triggerTouchSeek('right');
+              }}
+            >
+              <span
+                key={`fwd-${seekBtnKick.fwd}`}
+                className={seekBtnKick.fwd > 0 ? 'ctrl-seek-kick-fwd' : undefined}
+              >
+                <IconSeekFwd10 size={19} />
+              </span>
+            </button>
+          </div>
+
+          <div className="ott-ctrl-right">
+            <button
+              type="button"
+              className="ctrl-btn"
+              title="Picture-in-Picture"
+              onClick={togglePiP}
+            >
+              <IconPiP />
+            </button>
+            <button
+              type="button"
+              className="ctrl-btn"
+              title="Screen & Aspect Ratio"
+              onClick={() => setActiveMenu(activeMenu === 'screen' ? null : 'screen')}
+            >
+              {screenFit === 'Crop' || cropRatio !== 'None' ? (
+                <IconCropMarks />
+              ) : screenFit === 'Stretch' ? (
+                <IconStretch />
+              ) : (
+                <IconScreen />
+              )}
+            </button>
+            <button
+              type="button"
+              className="ctrl-btn"
+              onClick={() => setActiveMenu(activeMenu === 'speed' ? null : 'speed')}
+            >
+              {playbackRate}×
+            </button>
+            {mediaInfo.kind === 'zip' && (
+              <button
+                type="button"
+                className="ctrl-btn"
+                onClick={() =>
+                  setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')
+                }
+              >
+                <IconChevronUp /> EPISODES
+              </button>
+            )}
+            <button
+              type="button"
+              className="ctrl-btn amber"
+              onClick={() => setActiveMenu(activeMenu === 'audio' ? null : 'audio')}
+            >
+              <IconAudio /> {activeAudioLabel}
+            </button>
+            <button
+              type="button"
+              className={`ctrl-btn ${activeSubTrack && subtitleEnabled ? 'amber' : ''}`}
+              onClick={() =>
+                setActiveMenu(activeMenu === 'subtitles' ? null : 'subtitles')
+              }
+            >
+              <IconCC />{' '}
+              {activeSubTrack && subtitleEnabled ? activeSubTrack.code || 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              className="ctrl-btn"
+              onClick={() => setActiveMenu(activeMenu === 'quality' ? null : 'quality')}
+            >
+              <IconDoubleChevronUp /> {bufferMode === 'saver' ? 'Data Saver' : 'Auto'} · {realResolution}
+            </button>
+            <button
+              type="button"
+              className="ctrl-btn"
+              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? <IconExitFullscreen /> : <IconFullscreen />}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* AUDIO POPOVER (Real Audio Properties Only) */}
+      {activeMenu === 'audio' && (
+        <div className="ott-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="pop-header">
+            <span>AUDIO</span>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => setActiveMenu(null)}
+            >
+              <IconClose />
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`pop-item ${dialogueBoost ? 'active' : ''}`}
+            onClick={() => {
+              const next = !dialogueBoost;
+              setDialogueBoost(next);
+              showLiveBadge('AUD', next ? 'BOOST ON' : 'BOOST OFF');
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <IconAudio size={15} /> Dialogue Boost
+            </span>
+            <span className="pop-item-right">{dialogueBoost ? 'ON' : 'OFF'}</span>
+          </button>
+          <div className="pop-section" style={{ paddingBottom: 4 }}>
+            <span className="pop-label">
+              {probingTracks ? 'SCANNING AUDIO TRACKS...' : 'TRACKS'}
+            </span>
+          </div>
+          {probedInfo?.audioTracks?.length > 0 ? (
+            probedInfo.audioTracks.map((t) => (
+              <button
+                key={t.index}
+                type="button"
+                className={`pop-item ${selectedAudioIdx === t.index ? 'active' : ''}`}
+                onClick={() => selectAudioTrack(t)}
+              >
+                <span>{t.label}</span>
+                <span className="pop-item-right">
+                  {t.code} · {t.codec} {selectedAudioIdx === t.index ? '✓' : ''}
+                </span>
+              </button>
+            ))
+          ) : (
+            <div className="pop-item active" style={{ cursor: 'default' }}>
+              <span>{detectAudioLabelFromName(activeFilename)}</span>
+              <span className="pop-item-right">✓</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PLAYBACK SPEED POPOVER (Image 6 style) */}
+      {activeMenu === 'speed' && (
+        <div className="ott-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="pop-header">
+            <span>PLAYBACK SPEED</span>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => setActiveMenu(null)}
+            >
+              <IconClose />
+            </button>
+          </div>
+          {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((sp) => (
+            <button
+              key={sp}
+              type="button"
+              className={`pop-item ${playbackRate === sp ? 'active' : ''}`}
+              onClick={() => setSpeedValue(sp)}
+            >
+              <span>{sp === 1 ? 'Normal' : `${sp}×`}</span>
+              <span className="pop-item-right">{playbackRate === sp ? '✓' : ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* SCREEN POPOVER */}
+      {activeMenu === 'screen' && (
+        <div className="ott-popover wide" onClick={(e) => e.stopPropagation()}>
+          <div className="pop-header">
+            <span>SCREEN · {aspectRatio === 'Default' ? '16:9' : aspectRatio}</span>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => setActiveMenu(null)}
+            >
+              <IconClose />
+            </button>
+          </div>
+          <div className="pop-section">
+            <span className="pop-label">Display</span>
+            <div className="seg-group">
+              {['Fit', 'Crop', 'Stretch'].map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`seg-btn ${screenFit === mode ? 'active' : ''}`}
+                  onClick={() => {
+                    setScreenFit(mode);
+                    showScreenModePill(mode, aspectRatio, cropRatio);
+                  }}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            <span className="pop-label">Aspect ratio</span>
+            <div className="seg-group">
+              {['Default', '4:3', '16:9', '16:10', '21:9', '5:4'].map((ar) => (
+                <button
+                  key={ar}
+                  type="button"
+                  className={`seg-btn ${aspectRatio === ar ? 'active' : ''}`}
+                  onClick={() => {
+                    setAspectRatio(ar);
+                    showScreenModePill(screenFit, ar, cropRatio);
+                  }}
+                >
+                  {ar}
+                </button>
+              ))}
+            </div>
+
+            <span className="pop-label">Crop</span>
+            <div className="seg-group">
+              {['None', '4:3', '16:9', '16:10', '21:9', '5:4'].map((cr) => (
+                <button
+                  key={cr}
+                  type="button"
+                  className={`seg-btn ${cropRatio === cr ? 'active' : ''}`}
+                  onClick={() => {
+                    setCropRatio(cr);
+                    showScreenModePill(screenFit, aspectRatio, cr);
+                  }}
+                >
+                  {cr}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QUALITY POPOVER (Auto ~2m Smooth vs Data Saver ~45s Max) */}
+      {activeMenu === 'quality' && (
+        <div className="ott-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="pop-header">
+            <span>QUALITY &amp; BUFFER</span>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => setActiveMenu(null)}
+            >
+              <IconClose />
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`pop-item ${bufferMode === 'auto' ? 'active' : ''}`}
+            onClick={() => selectBufferMode('auto')}
+          >
+            <span>Auto</span>
+            <span className="pop-item-right">
+              {realResolution.toUpperCase()} · {realCodec} · 2M {bufferMode === 'auto' ? '✓' : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`pop-item ${bufferMode === 'saver' ? 'active' : ''}`}
+            onClick={() => selectBufferMode('saver')}
+          >
+            <span>Data Saver</span>
+            <span className="pop-item-right">
+              {realResolution.toUpperCase()} · MAX 45S {bufferMode === 'saver' ? '✓' : ''}
+            </span>
+          </button>
+          <div className="pop-item" style={{ cursor: 'default', borderTop: '1px solid var(--border)' }}>
+            <span>Stream Bitrate</span>
+            <span className="pop-item-right">
+              {realBitrateMbps ? `${realBitrateMbps} MBPS` : 'ORIGINAL'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* SUBTITLES POPOVER (Tracks + Image 4/5 SUBTITLE STYLE) */}
+      {activeMenu === 'subtitles' && (
+        <div className="ott-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="pop-header">
+            <span>{showSubStyle ? 'SUBTITLE STYLE' : 'SUBTITLES'}</span>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => {
+                setShowSubStyle(false);
+                setActiveMenu(null);
+              }}
+            >
+              <IconClose />
+            </button>
+          </div>
+
+          {!showSubStyle ? (
+            <>
+              <div className="pop-scroll">
+                <button
+                  type="button"
+                  className={`pop-item ${!subtitleEnabled || !activeSubTrack ? 'active' : ''}`}
+                  onClick={() => {
+                    setSubtitleEnabled(false);
+                    setActiveMenu(null);
+                  }}
+                >
+                  <span>Off</span>
+                  <span className="pop-item-right">
+                    {!subtitleEnabled || !activeSubTrack ? '✓' : ''}
+                  </span>
+                </button>
+                {availableSubTracks.length > 0 ? (
+                  availableSubTracks.map((tr) => (
+                    <button
+                      key={tr.url}
+                      type="button"
+                      className={`pop-item ${
+                        subtitleEnabled && activeSubTrack?.url?.split('&start=')[0] === tr.url
+                          ? 'active'
+                          : ''
+                      }`}
+                      onClick={() => {
+                        const jumpStart = displayTime > 15 ? Math.max(0, Math.floor(displayTime) - 5) : 0;
+                        const finalUrl =
+                          tr.url.startsWith('/api/extract-sub') && jumpStart > 0
+                            ? `${tr.url}&start=${jumpStart}`
+                            : tr.url;
+                        setSelectedSubUrl(finalUrl);
+                        setSubtitleEnabled(true);
+                        setActiveMenu(null);
+                      }}
+                    >
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: 210,
+                        }}
+                      >
+                        {tr.name}
+                      </span>
+                      <span className="pop-item-right">
+                        {subtitleEnabled && activeSubTrack?.url?.split('&start=')[0] === tr.url
+                          ? loadingSubs && parsedCues.length === 0
+                            ? '...'
+                            : '✓'
+                          : ''}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <div
+                    className="pop-item"
+                    style={{ color: 'var(--muted)', cursor: 'default', fontSize: 12 }}
+                  >
+                    <span>No external .srt/.vtt (MKV embedded subs require VLC)</span>
+                  </div>
+                )}
+              </div>
+
+              <input
+                ref={subFileInputRef}
+                type="file"
+                accept=".srt,.vtt"
+                style={{ display: 'none' }}
+                onChange={handleSubtitleUpload}
+              />
+              <button
+                type="button"
+                className="pop-item"
+                onClick={() => subFileInputRef.current?.click()}
+              >
+                <span style={{ color: 'var(--amber)' }}>+ Load .SRT / .VTT file</span>
+                <span className="pop-item-right">LOCAL</span>
+              </button>
+
+              <div className="pop-section" style={{ borderTop: '1px solid var(--border)' }}>
+                <span className="pop-label">APPEARANCE</span>
+                <button
+                  type="button"
+                  className="pop-item"
+                  style={{ padding: '6px 0' }}
+                  onClick={() => setShowSubStyle(true)}
+                >
+                  <span>Customize style</span>
+                  <span className="pop-item-right">SLIDERS</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="sub-style-scroll">
+              <button
+                type="button"
+                className="sub-back-btn"
+                onClick={() => setShowSubStyle(false)}
+              >
+                ← Back to tracks
+              </button>
+
+              <span className="pop-label">FONT</span>
+              <div className="font-pills">
+                {['Default', 'Sans', 'Serif', 'Mono', 'Rounded'].map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`font-pill ${subFont === f ? 'active' : ''}`}
+                    onClick={() => setSubFont(f)}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+
+              <span className="pop-label">SIZE</span>
+              <div className="slider-row">
+                <div className="slider-head">
+                  <span>Font size</span>
+                  <span>{subFontSize}%</span>
+                </div>
+                <input
+                  className="amber-slider"
+                  type="range"
+                  min="75"
+                  max="200"
+                  step="5"
+                  value={subFontSize}
+                  onChange={(e) => setSubFontSize(Number(e.target.value))}
+                />
+              </div>
+
+              <span className="pop-label">BACKGROUND</span>
+              <div className="slider-row">
+                <div className="slider-head">
+                  <span>Fill opacity</span>
+                  <span>{subBgOpacity}%</span>
+                </div>
+                <input
+                  className="amber-slider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={subBgOpacity}
+                  onChange={(e) => setSubBgOpacity(Number(e.target.value))}
+                />
+              </div>
+
+              <span className="pop-label">SHADOW</span>
+              <div className="slider-row">
+                <div className="slider-head">
+                  <span>Shadow blur</span>
+                  <span>{subShadowBlur}px</span>
+                </div>
+                <input
+                  className="amber-slider"
+                  type="range"
+                  min="0"
+                  max="12"
+                  step="1"
+                  value={subShadowBlur}
+                  onChange={(e) => setSubShadowBlur(Number(e.target.value))}
+                />
+              </div>
+
+              <span className="pop-label">STROKE</span>
+              <div className="slider-row">
+                <div className="slider-head">
+                  <span>Outline width</span>
+                  <span>{subOutlineWidth}px</span>
+                </div>
+                <input
+                  className="amber-slider"
+                  type="range"
+                  min="0"
+                  max="5"
+                  step="0.5"
+                  value={subOutlineWidth}
+                  onChange={(e) => setSubOutlineWidth(Number(e.target.value))}
+                />
+              </div>
+
+              <span className="pop-label">POSITION</span>
+              <div className="slider-row">
+                <div className="slider-head">
+                  <span>From bottom</span>
+                  <span>{subFromBottom}%</span>
+                </div>
+                <input
+                  className="amber-slider"
+                  type="range"
+                  min="0"
+                  max="30"
+                  step="1"
+                  value={subFromBottom}
+                  onChange={(e) => setSubFromBottom(Number(e.target.value))}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="sub-back-btn"
+                style={{ color: '#fff', paddingTop: 4 }}
+                onClick={resetSubtitleDefaults}
+              >
+                Reset to defaults
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* EPISODES RIGHT DRAWER (No Seasons Tab) */}
+      {activeMenu === 'episodes' && (
+        <aside className="ott-drawer" onClick={(e) => e.stopPropagation()}>
+          <div className="drawer-tabs">
+            <div className="drawer-tab-btns">
+              <div className="drawer-tab active" style={{ textAlign: 'left', flex: 'none' }}>
+                EPISODES
+              </div>
+            </div>
+            <button
+              type="button"
+              className="pop-close"
+              onClick={() => setActiveMenu(null)}
+            >
+              <IconClose />
+            </button>
+          </div>
+
+          <div className="drawer-sub" style={{ paddingTop: 12 }}>
+            {mediaInfo.kind === 'zip'
+              ? `${playableEntries.length} episodes`
+              : '1 video'}
+          </div>
+
+          <div className="ep-list">
+            {mediaInfo.kind === 'zip' ? (
+              playableEntries.map((item) => {
+                const isActive = item.globalIndex === activeIndex;
+                const tvEp = seriesMeta.map[`${item.meta.seasonNum}:${item.meta.epNumber}`];
+                const thumbSrc = tvEp?.image || epFrameThumbs[item.globalIndex] || '';
+                const savedEp = epProgress[item.globalIndex];
+                const epTime = isActive ? visualTime : savedEp?.lastTime || 0;
+                const epDurSec = isActive
+                  ? totalDuration || savedEp?.duration || 0
+                  : savedEp?.duration || (tvEp?.runtime ? tvEp.runtime * 60 : 0);
+                const epPct =
+                  epDurSec > 0 && epTime > 0
+                    ? Math.min(100, Math.round((epTime / epDurSec) * 100))
+                    : 0;
+                const epHeading =
+                  tvEp?.name || `Episode ${item.meta.epNumber}`;
+                const runtimeLabel = tvEp?.runtime
+                  ? `${tvEp.runtime}m`
+                  : epDurSec > 0
+                  ? `${Math.max(1, Math.round(epDurSec / 60))}m`
+                  : formatBytes(item.uncompressedSize);
+                const descText = tvEp?.summary
+                  ? `${seriesMeta.showName || item.meta.showName} · Season ${item.meta.seasonNum} · Episode ${item.meta.epNumber}${tvEp.airdate ? ` · ${tvEp.airdate}` : ''} — ${tvEp.summary}`
+                  : `${item.meta.showName} · Season ${item.meta.seasonNum} · Episode ${item.meta.epNumber} · ${formatBytes(item.uncompressedSize)}${item.meta.tags ? ` · ${item.meta.tags}` : ''}`;
+
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    className={`ep-card ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      selectEpisode(item.globalIndex);
+                      setActiveMenu(null);
+                    }}
+                  >
+                    <div className="ep-thumb">
+                      {thumbSrc ? (
+                        <img
+                          className="ep-thumb-img"
+                          src={thumbSrc}
+                          alt={epHeading}
+                        />
+                      ) : (
+                        <>
+                          <IconPlay size={14} />
+                          <span>{item.meta.code}</span>
+                        </>
+                      )}
+                      {epPct > 0 && (
+                        <div className="ep-thumb-prog">
+                          <div
+                            className="ep-thumb-prog-fill"
+                            style={{ width: `${epPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <div className="ep-info">
+                      <div className="ep-head-row">
+                        <div className="ep-title-group">
+                          <span className="ep-num">{item.meta.epNum}</span>
+                          <span className="ep-name">{epHeading}</span>
+                        </div>
+                        <span className="ep-dur">{runtimeLabel}</span>
+                      </div>
+                      <div className="ep-desc">{descText}</div>
+                    </div>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="ep-card active">
+                <div className="ep-thumb">
+                  <IconPlay size={14} />
+                  <span>LIVE</span>
+                </div>
+                <div className="ep-info">
+                  <div className="ep-name">{displayTitle}</div>
+                  <div className="ep-desc">{formatBytes(mediaInfo.size)}</div>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+}
