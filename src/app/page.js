@@ -1101,7 +1101,7 @@ export default function OttPlayerPage() {
       if (data.meta.kind === 'zip') {
         const playables = list.filter((item) => item.kind === 'video' || item.kind === 'audio');
         if (playables.length === 0) {
-          throw new Error('Is .zip ke andar koi video file nahi mili.');
+          throw new Error('No playable video files found inside this .zip archive.');
         }
         const safeIdx =
           resumeIndex >= 0 && resumeIndex < playables.length ? resumeIndex : 0;
@@ -1556,7 +1556,7 @@ export default function OttPlayerPage() {
       }
       showToast('Stream URL copied! Paste in VLC → Open Network Stream');
     } catch {
-      showToast('Copy failed — browser ne clipboard block kiya');
+      showToast('Copy failed — clipboard access was blocked by the browser');
     }
     setActiveMenu(null);
   }
@@ -1859,7 +1859,7 @@ export default function OttPlayerPage() {
               </div>
               {watchHistory.length === 0 ? (
                 <div className="pop-item" style={{ color: 'var(--muted)', cursor: 'default' }}>
-                  <span>Abhi tak koi watch history nahi hai</span>
+                  <span>No watch history yet</span>
                 </div>
               ) : (
                 <div className="history-list">
@@ -1962,10 +1962,8 @@ export default function OttPlayerPage() {
           {error && <div className="launcher-error">{error}</div>}
 
           <div className="launcher-tips">
-            • Direct video links aur `.zip` series archives bina poora download kiye stream
-            honge.<br />
-            • Agar server seek support nahi karta toh Smart Seek Cache automatically chalu ho
-            jayega.
+            • Stream direct video links and .zip series archives instantly without downloading.<br />
+            • Smart Seek Cache activates automatically if the source server does not support seeking.
           </div>
         </div>
       </main>
@@ -2151,17 +2149,17 @@ export default function OttPlayerPage() {
                 setIsBuffering(true);
                 setForceTranscode(true);
                 setUseTransmux(true);
-                showToast('Codec convert ho raha hai (Live H.264)...');
+                showToast('Converting video codec (Live H.264)...');
                 return;
               }
               setIsBuffering(false);
               if (useTransmux && !forceTranscode) {
                 setUseTransmux(false);
                 setSelectedAudioIdx(0);
-                showToast('Audio transmux fail hua — original track par wapas shift kiya gaya');
+                showToast('Audio transmux failed — switched back to original track');
               } else {
                 showToast(
-                  'Browser codec play nahi kar pa raha — Top-right Share icon se VLC URL copy karein!'
+                  'Unsupported browser codec — use Download → Share to copy the VLC stream URL.'
                 );
               }
             }}
