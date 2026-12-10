@@ -439,6 +439,8 @@ export default function OttPlayerPage() {
   const [partyViewers, setPartyViewers] = useState(0);
   const partySenderIdRef = useRef('');
   const applyingRemotePartyRef = useRef(false);
+  const [activeDownload, setActiveDownload] = useState(null); // { label, loaded, total, pct }
+  const downloadAbortRef = useRef(null);
   const [hoverSeek, setHoverSeek] = useState(null); // { pct, time }
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [volHudPct, setVolHudPct] = useState(null); // number | null for vertical HUD
@@ -2794,15 +2796,160 @@ export default function OttPlayerPage() {
     setActiveMenu(null);
   }
 
-  function triggerDownloadUrl(downloadUrl, label) {
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    showToast(`Downloading ${label}...`);
+  async function showPwaNotification(title, body, tag = 'streamvault-dl') {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      let perm = Notification.permission;
+      if (perm === 'default') {
+        perm = await Notification.requestPermission();
+      }
+      if (perm !== 'granted') return;
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready.catch(() => null);
+        if (reg?.showNotification) {
+          await reg.showNotification(title, {
+            body,
+            icon: '/icon.svg',
+            badge: '/icon.svg',
+            tag,
+          });
+          return;
+        }
+      }
+      new Notification(title, { body, icon: '/icon.svg', tag });
+    } catch {
+      // ignore if notifications are blocked by OS/browser
+    }
+  }
+
+  async function triggerDownloadUrl(downloadUrl, label) {
     setActiveMenu(null);
+    const cleanName = (label || 'streamvault-video.mp4').replace(/[\\/:*?"<>|]/g, '_');
+
+    // Ask notification permission proactively on user download click
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+
+    if (downloadAbortRef.current) {
+      downloadAbortRef.current.abort();
+    }
+    const ac = new AbortController();
+    downloadAbortRef.current = ac;
+
+    // Path A: File System Access API (streams any size, even 10GB+, directly to disk with live progress)
+    if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({ suggestedName: cleanName });
+        const writable = await handle.createWritable();
+        showToast(`Downloading ${cleanName}...`);
+        showPwaNotification('StreamVault Download Started', cleanName);
+
+        const res = await fetch(downloadUrl, { signal: ac.signal });
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        const total = Number(res.headers.get('content-length') || 0);
+        const reader = res.body.getReader();
+        let loaded = 0;
+        let lastNotifyPct = -25;
+        setActiveDownload({ label: cleanName, loaded: 0, total, pct: 0 });
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await writable.write(value);
+          loaded += value.byteLength;
+          const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+          setActiveDownload({ label: cleanName, loaded, total, pct });
+          if (total > 0 && pct - lastNotifyPct >= 25 && pct < 100) {
+            lastNotifyPct = pct;
+            showPwaNotification(`Downloading (${pct}%)`, `${cleanName} · ${formatBytes(loaded)} / ${formatBytes(total)}`);
+          }
+        }
+        await writable.close();
+        setActiveDownload(null);
+        showToast(`Saved ${cleanName}!`);
+        showPwaNotification('Download Complete', `${cleanName} saved successfully.`);
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          setActiveDownload(null);
+          showToast('Download cancelled');
+          return;
+        }
+        // If user cancelled picker or API failed, fall through only if not user-aborted
+        if (err?.message?.includes('aborted')) {
+          setActiveDownload(null);
+          return;
+        }
+      }
+    }
+
+    // Path B: In-app ReadableStream progress for <= 1.2GB, or native anchor + PWA notification for larger files
+    try {
+      const res = await fetch(downloadUrl, { signal: ac.signal });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length') || 0);
+      if (total > 1.2 * 1024 * 1024 * 1024) {
+        ac.abort();
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = cleanName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast(`Downloading ${cleanName} in background...`);
+        showPwaNotification('StreamVault Download Started', `${cleanName} (${formatBytes(total)})`);
+        return;
+      }
+
+      showToast(`Downloading ${cleanName}...`);
+      showPwaNotification('StreamVault Download Started', cleanName);
+      const reader = res.body.getReader();
+      const chunks = [];
+      let loaded = 0;
+      let lastNotifyPct = -25;
+      setActiveDownload({ label: cleanName, loaded: 0, total, pct: 0 });
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        setActiveDownload({ label: cleanName, loaded, total, pct });
+        if (total > 0 && pct - lastNotifyPct >= 25 && pct < 100) {
+          lastNotifyPct = pct;
+          showPwaNotification(`Downloading (${pct}%)`, `${cleanName} · ${formatBytes(loaded)} / ${formatBytes(total)}`);
+        }
+      }
+
+      const blob = new Blob(chunks);
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = cleanName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      setActiveDownload(null);
+      showToast(`Downloaded ${cleanName}!`);
+      showPwaNotification('Download Complete', `${cleanName} is ready.`);
+    } catch (err) {
+      setActiveDownload(null);
+      if (err?.name === 'AbortError') {
+        showToast('Download cancelled');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = cleanName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(`Downloading ${cleanName}...`);
+      showPwaNotification('StreamVault Download Started', cleanName);
+    }
   }
 
   function advancePlaybackModeFallback(curPos = 0) {
@@ -3814,6 +3961,35 @@ export default function OttPlayerPage() {
       <div className={`ott-grad-bottom ${controlsVisible ? '' : 'ott-hidden'}`} />
 
       {toast && <div className="ott-toast">{toast}</div>}
+
+      {activeDownload && (
+        <div className="dl-toast-card" onClick={(e) => e.stopPropagation()}>
+          <div className="dl-toast-top">
+            <span className="dl-toast-name">{activeDownload.label}</span>
+            <button
+              type="button"
+              className="history-hdr-btn"
+              style={{ padding: '2px 7px', fontSize: 10 }}
+              onClick={() => {
+                downloadAbortRef.current?.abort();
+                setActiveDownload(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="dl-toast-meta">
+            <span>
+              {formatBytes(activeDownload.loaded)}
+              {activeDownload.total > 0 ? ` / ${formatBytes(activeDownload.total)}` : ''}
+            </span>
+            <span>{activeDownload.total > 0 ? `${activeDownload.pct}%` : 'Downloading...'}</span>
+          </div>
+          <div className="dl-toast-bar">
+            <div className="dl-toast-fill" style={{ width: `${activeDownload.pct || 12}%` }} />
+          </div>
+        </div>
+      )}
 
       {/* Top Header */}
       <div
