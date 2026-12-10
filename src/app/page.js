@@ -291,6 +291,7 @@ export default function OttPlayerPage() {
   const lastUserSeekAtRef = useRef(0);
   const lastIntendedSeekRef = useRef({ time: 0, at: 0 });
   const isScrubbingRef = useRef(false);
+  const seekingCacheRef = useRef(false);
   const pendingVisualTimerRef = useRef(null);
   const touchSeekTimerRef = useRef(null);
   const touchSeekRef = useRef(null);
@@ -425,7 +426,7 @@ export default function OttPlayerPage() {
         });
 
         hls.on(Hls.Events.FRAG_BUFFERED, () => {
-          if (cancelled) return;
+          if (cancelled || seekingCacheRef.current) return;
           if (videoRef.current && videoRef.current.readyState >= 3) {
             setIsBuffering(false);
           }
@@ -1350,6 +1351,7 @@ export default function OttPlayerPage() {
     netRetryRef.current = 0;
     subStartSecRef.current = 0;
     lastIntendedSeekRef.current = { time: 0, at: 0 };
+    seekingCacheRef.current = false;
     sessionBrightThumbRef.current = false;
     knownDurationRef.current = 0;
     pendingRestoreTimeRef.current = resumeTime > 2 ? resumeTime : 0;
@@ -1499,15 +1501,22 @@ export default function OttPlayerPage() {
   }
 
   async function seekAheadInCache(targetSec, totalDur) {
-    if (!mediaInfo?.url || !cacheStatus?.totalBytes || !totalDur) return;
+    const totalBytes = cacheStatus?.totalBytes || mediaInfo?.size || 0;
+    if (!mediaInfo?.url || !totalDur) return;
+    if (!totalBytes) {
+      scheduleTransmuxSeek(targetSec);
+      return;
+    }
     if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
     const ac = new AbortController();
     pendingSeekAbortRef.current = ac;
 
     const targetByte = Math.min(
-      cacheStatus.totalBytes,
-      Math.floor((targetSec / totalDur) * cacheStatus.totalBytes) + 3 * 1024 * 1024
+      totalBytes,
+      Math.floor((targetSec / totalDur) * totalBytes) + 3 * 1024 * 1024
     );
+    seekingCacheRef.current = true;
+    videoRef.current?.pause();
     setIsBuffering(true);
     showToast(`Seeking to ${formatTime(targetSec)}...`);
 
@@ -1533,11 +1542,22 @@ export default function OttPlayerPage() {
       }
 
       if (!ac.signal.aborted) {
-        setTransmuxOffset(Math.floor(targetSec));
-        setUseTransmux(true);
+        seekingCacheRef.current = false;
+        const floored = Math.floor(targetSec);
+        if (useTransmux && floored === Math.floor(transmuxOffset)) {
+          setIsBuffering(false);
+          videoRef.current?.play().catch(() => {});
+        } else {
+          setTransmuxOffset(floored);
+          setUseTransmux(true);
+        }
       }
     } catch {
       // cancelled by newer seek or exit
+    } finally {
+      if (pendingSeekAbortRef.current === ac) {
+        seekingCacheRef.current = false;
+      }
     }
   }
 
@@ -2231,6 +2251,7 @@ export default function OttPlayerPage() {
     netRetryRef.current = 0;
     stallTimesRef.current = [];
     lastIntendedSeekRef.current = { time: 0, at: 0 };
+    seekingCacheRef.current = false;
     setIsBuffering(true);
     setCurrentTime(0);
     setDuration(0);
@@ -2715,19 +2736,19 @@ export default function OttPlayerPage() {
               }
             }}
             onCanPlay={(e) => {
-              setIsBuffering(false);
-              if (useTransmux && e.currentTarget.paused) {
+              if (!seekingCacheRef.current) setIsBuffering(false);
+              if (useTransmux && !seekingCacheRef.current && e.currentTarget.paused) {
                 e.currentTarget.play().catch(() => {});
               }
             }}
             onPlaying={() => {
-              setIsBuffering(false);
+              if (!seekingCacheRef.current) setIsBuffering(false);
               clearVisualSeekTime();
             }}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
               setCurrentTime(v.currentTime);
-              if (isBuffering && v.readyState >= 3 && !v.paused) {
+              if (!seekingCacheRef.current && isBuffering && v.readyState >= 3 && !v.paused) {
                 setIsBuffering(false);
               }
               if (pendingVisualTime !== null) {
