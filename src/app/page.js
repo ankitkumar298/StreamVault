@@ -290,6 +290,7 @@ export default function OttPlayerPage() {
   const singleTapTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
   const lastTouchTimeRef = useRef(0);
+  const touchDragRef = useRef(null);
   const autoLoadedQueryRef = useRef(false);
 
   const showToast = useCallback((msg) => {
@@ -1357,9 +1358,64 @@ export default function OttPlayerPage() {
     }, 1400);
   }
 
+  function handleVideoPointerDown(e) {
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+    if (activeMenu) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRatio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    touchDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startVol: muted ? 0 : volume,
+      side: xRatio >= 0.55 ? 'right' : 'left',
+      active: false,
+    };
+  }
+
+  function handleVideoPointerMove(e) {
+    const drag = touchDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || drag.side !== 'right') return;
+    const dy = drag.startY - e.clientY;
+    const dx = Math.abs(e.clientX - drag.startX);
+
+    if (!drag.active) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) > dx) {
+        drag.active = true;
+        if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } else {
+        return;
+      }
+    }
+
+    const next = Math.max(
+      0,
+      Math.min(1, Math.round((drag.startVol + dy / 180) * 20) / 20)
+    );
+    setVolume(next);
+    if (videoRef.current) {
+      videoRef.current.volume = next;
+      videoRef.current.muted = next === 0;
+      setMuted(next === 0);
+    }
+    showVerticalVolHud(Math.round(next * 100));
+  }
+
+  function handleVideoPointerCancel(e) {
+    if (touchDragRef.current?.pointerId === e.pointerId) {
+      touchDragRef.current = null;
+    }
+  }
+
   function handleVideoPointerUp(e) {
     if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     lastTouchTimeRef.current = Date.now();
+    if (touchDragRef.current?.active) {
+      touchDragRef.current = null;
+      return;
+    }
+    touchDragRef.current = null;
     if (activeMenu) {
       setActiveMenu(null);
       return;
@@ -2170,7 +2226,10 @@ export default function OttPlayerPage() {
     >
       <div
         className="ott-video-box"
+        onPointerDown={handleVideoPointerDown}
+        onPointerMove={handleVideoPointerMove}
         onPointerUp={handleVideoPointerUp}
+        onPointerCancel={handleVideoPointerCancel}
         onClick={handleVideoClick}
         onDoubleClick={handleVideoDoubleClick}
       >
