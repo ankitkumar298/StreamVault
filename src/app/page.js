@@ -1394,7 +1394,7 @@ export default function OttPlayerPage() {
       }
     } catch (err) {
       const msg = err?.message || 'Unable to load link';
-      const isExpired = /HTTP\s*(401|403|404|410)|expired/i.test(msg);
+      const isExpired = /HTTP\s*(400|401|403|404|410)|expired/i.test(msg);
       if (isExpired) {
         setError('This link has expired. Please enter a new link.');
         setUrlInput('');
