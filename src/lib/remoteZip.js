@@ -1,8 +1,12 @@
 const VIDEO_EXTS = new Set([
-  '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.flv', '.wmv', '.3gp',
+  '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.mts',
+  '.flv', '.f4v', '.wmv', '.asf', '.3gp', '.mpg', '.mpeg', '.vob', '.ogv',
+  '.divx', '.rmvb', '.rm', '.mxf',
 ]);
-const SUBTITLE_EXTS = new Set(['.srt', '.vtt']);
-const AUDIO_EXTS = new Set(['.mp3', '.aac', '.m4a', '.ogg', '.flac', '.wav']);
+const SUBTITLE_EXTS = new Set(['.srt', '.vtt', '.ass', '.ssa']);
+const AUDIO_EXTS = new Set([
+  '.mp3', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.wav', '.ac3', '.eac3', '.dts', '.wma', '.mka', '.alac',
+]);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
 export function validateHttpUrl(rawUrl) {
@@ -39,7 +43,23 @@ export function getMimeType(filename = '') {
     case '.avi':
       return 'video/x-msvideo';
     case '.ts':
+    case '.m2ts':
+    case '.mts':
       return 'video/mp2t';
+    case '.flv':
+    case '.f4v':
+      return 'video/x-flv';
+    case '.wmv':
+    case '.asf':
+      return 'video/x-ms-wmv';
+    case '.mpg':
+    case '.mpeg':
+    case '.vob':
+      return 'video/mpeg';
+    case '.ogv':
+      return 'video/ogg';
+    case '.3gp':
+      return 'video/3gpp';
     case '.m3u8':
       return 'application/vnd.apple.mpegurl';
     case '.mp3':

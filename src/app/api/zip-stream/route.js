@@ -54,6 +54,33 @@ function srtToVtt(srtText) {
   return `WEBVTT\n\n${converted}`;
 }
 
+function assToVtt(assText) {
+  const lines = assText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const cues = [];
+  for (const line of lines) {
+    if (!line.startsWith('Dialogue:')) continue;
+    const parts = line.slice(9).split(',');
+    if (parts.length < 10) continue;
+    const toVttTime = (t) => {
+      const m = t.trim().match(/^(\d+):(\d{2}):(\d{2})\.(\d{2})$/);
+      if (!m) return null;
+      return `${m[1].padStart(2, '0')}:${m[2]}:${m[3]}.${m[4]}0`;
+    };
+    const start = toVttTime(parts[1]);
+    const end = toVttTime(parts[2]);
+    if (!start || !end) continue;
+    const text = parts
+      .slice(9)
+      .join(',')
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/\\N/gi, '\n')
+      .replace(/\\n/gi, '\n')
+      .trim();
+    if (text) cues.push(`${start} --> ${end}\n${text}`);
+  }
+  return `WEBVTT\n\n${cues.join('\n\n')}`;
+}
+
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -82,8 +109,8 @@ export async function GET(request) {
     const ext = getExtension(name);
     const mimeType = asVtt ? 'text/vtt; charset=utf-8' : getMimeType(name);
 
-    // Handle .srt -> .vtt subtitle conversion on the fly
-    if (asVtt && ext === '.srt') {
+    // Handle .srt / .ass / .ssa -> .vtt subtitle conversion on the fly
+    if (asVtt && (ext === '.srt' || ext === '.ass' || ext === '.ssa')) {
       const upstream = await fetchWithRetry(url, {
         headers: {
           Range: `bytes=${dataOffset}-${dataOffset + compSize - 1}`,
@@ -93,7 +120,8 @@ export async function GET(request) {
       });
       const rawBuf = Buffer.from(await upstream.arrayBuffer());
       const textBuf = method === 8 ? zlib.inflateRawSync(rawBuf) : rawBuf;
-      const vtt = srtToVtt(textBuf.toString('utf8'));
+      const rawText = textBuf.toString('utf8');
+      const vtt = ext === '.srt' ? srtToVtt(rawText) : assToVtt(rawText);
       return new Response(vtt, {
         status: 200,
         headers: {

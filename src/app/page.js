@@ -446,6 +446,10 @@ export default function OttPlayerPage() {
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
             mediaRecoveries++;
             hls.recoverMediaError();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !forceTranscode) {
+            setIsBuffering(true);
+            setForceTranscode(true);
+            showToast('Converting video codec (Live H.264)...');
           } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoveries < 3) {
             netRecoveries++;
             setTimeout(() => {
@@ -548,10 +552,39 @@ export default function OttPlayerPage() {
       .then((data) => {
         if (!cancelled && data && !data.error) {
           setProbedInfo(data);
-          // Auto-switch to audio transmux (c:v copy + AAC) if browser cannot decode EAC3/AC3/DTS
+          const v = videoRef.current;
+          const vCodec = (data.video?.codec || '').toUpperCase();
+          const vPixFmt = (data.video?.pixFmt || '').toLowerCase();
+          const vProfile = (data.video?.profile || '').toLowerCase();
           const firstAudioCodec = (data.audioTracks?.[0]?.codec || '').toUpperCase();
-          if (['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(firstAudioCodec)) {
-            const v = videoRef.current;
+
+          const needsAudioTransmux = [
+            'EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP', 'WMAV2', 'WMAPRO', 'PCM_S16LE', 'PCM_S24LE',
+          ].includes(firstAudioCodec);
+
+          const legacyVideoCodecs = new Set([
+            'MPEG4', 'MSMPEG4V3', 'MSMPEG4V2', 'WMV3', 'WMV2', 'WMV1', 'VC1',
+            'FLV1', 'MPEG2VIDEO', 'MPEG1VIDEO', 'THEORA', 'PRORES', 'RV40', 'RV30',
+            'VP6F', 'CINEPAK', 'SVQ3', 'MJPEG',
+          ]);
+          const isHevc = vCodec === 'HEVC' || vCodec === 'H265';
+          const browserSupportsHevc = Boolean(
+            v?.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+              v?.canPlayType?.('video/mp4; codecs="hev1.1.6.L93.B0"')
+          );
+          const is10BitH264 =
+            (vCodec === 'H264' || vCodec === 'AVC1') &&
+            (vPixFmt.includes('10') || vProfile.includes('high 10'));
+          const isWebVideoInTs =
+            needsAudioTransmux && ['VP8', 'VP9', 'AV1'].includes(vCodec);
+
+          const needsVideoTranscode =
+            legacyVideoCodecs.has(vCodec) ||
+            (isHevc && !browserSupportsHevc) ||
+            is10BitH264 ||
+            isWebVideoInTs;
+
+          if (needsAudioTransmux || needsVideoTranscode) {
             const recentSeek =
               Date.now() - lastIntendedSeekRef.current.at < 25000
                 ? lastIntendedSeekRef.current.time
@@ -567,6 +600,7 @@ export default function OttPlayerPage() {
             );
             pendingRestoreTimeRef.current = 0;
             setTransmuxOffset(pos);
+            if (needsVideoTranscode) setForceTranscode(true);
             setUseTransmux(true);
           }
         }
@@ -2595,7 +2629,7 @@ export default function OttPlayerPage() {
               <input
                 className="launcher-input"
                 type="url"
-                placeholder="Paste direct download link (.mp4, .mkv, .zip)..."
+                placeholder="Paste direct link (.mp4, .mkv, .avi, .webm, .mov, .zip)..."
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 required

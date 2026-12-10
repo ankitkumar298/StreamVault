@@ -145,6 +145,8 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
     if (s.codec_type === 'video' && !video && s.disposition?.attached_pic !== 1) {
       video = {
         codec: (s.codec_name || '').toUpperCase(),
+        pixFmt: (s.pix_fmt || '').toLowerCase(),
+        profile: (s.profile || '').toLowerCase(),
         width: s.width || 0,
         height: s.height || 0,
         bitrate: Number(s.bit_rate || formatBitrate || 0),

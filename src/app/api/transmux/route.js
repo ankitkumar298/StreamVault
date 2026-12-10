@@ -55,12 +55,14 @@ export async function GET(request) {
     '-map',
     `0:a:${audioIndex}?`,
     ...(transcode
-      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p']
+      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-pix_fmt', 'yuv420p']
       : ['-c:v', 'copy']),
     '-c:a',
     'aac',
     '-ac',
     '2',
+    '-ar',
+    '48000',
     '-b:a',
     '192k',
     '-avoid_negative_ts',
