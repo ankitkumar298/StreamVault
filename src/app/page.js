@@ -2591,14 +2591,38 @@ export default function OttPlayerPage() {
           </div>
 
           <form className="launcher-form" onSubmit={handleInspect}>
-            <input
-              className="launcher-input"
-              type="url"
-              placeholder="Paste direct download link (.mp4, .mkv, .zip)..."
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              required
-            />
+            <div className="launcher-input-wrap">
+              <input
+                className="launcher-input"
+                type="url"
+                placeholder="Paste direct download link (.mp4, .mkv, .zip)..."
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                required
+              />
+              {urlInput && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  className="launcher-clear-x"
+                  title="Clear"
+                  aria-label="Clear URL"
+                  onClick={() => {
+                    setUrlInput('');
+                    setError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setUrlInput('');
+                      setError('');
+                    }
+                  }}
+                >
+                  ✕
+                </span>
+              )}
+            </div>
             <button className="launcher-btn" type="submit" disabled={loading}>
               {loading ? 'Loading...' : 'Watch Now'}
             </button>

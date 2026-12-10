@@ -294,12 +294,19 @@ body {
   }
 }
 
-.launcher-input {
+.launcher-input-wrap {
+  position: relative;
   flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.launcher-input {
+  width: 100%;
   background: #0b0c10;
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 13px 16px;
+  padding: 13px 38px 13px 16px;
   color: var(--text);
   font-size: 14px;
   outline: none;
@@ -307,6 +314,26 @@ body {
 
 .launcher-input:focus {
   border-color: var(--amber);
+}
+
+.launcher-clear-x {
+  position: absolute;
+  right: 12px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  padding: 4px;
+  transition: color 0.15s ease, transform 0.12s ease;
+}
+
+.launcher-clear-x:hover {
+  color: var(--text);
+}
+
+.launcher-clear-x:active {
+  transform: scale(0.88);
 }
 
 .launcher-btn {
