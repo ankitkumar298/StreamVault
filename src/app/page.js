@@ -435,10 +435,6 @@ export default function OttPlayerPage() {
   const [syncPin, setSyncPin] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMsg, setSyncMsg] = useState('');
-  const [partyRoomId, setPartyRoomId] = useState('');
-  const [partyViewers, setPartyViewers] = useState(0);
-  const partySenderIdRef = useRef('');
-  const applyingRemotePartyRef = useRef(false);
   const [activeDownload, setActiveDownload] = useState(null); // { label, loaded, total, pct }
   const downloadAbortRef = useRef(null);
   const [hoverSeek, setHoverSeek] = useState(null); // { pct, time }
@@ -979,8 +975,6 @@ export default function OttPlayerPage() {
     if (autoLoadedQueryRef.current) return;
     autoLoadedQueryRef.current = true;
     const params = new URLSearchParams(window.location.search);
-    const sharedParty = (params.get('party') || '').trim();
-    if (sharedParty) setPartyRoomId(sharedParty);
     const sharedUrl = (params.get('url') || '').trim();
     if (sharedUrl && /^https?:\/\//i.test(sharedUrl)) {
       const sharedEp = Number(params.get('ep') || '0');
@@ -1013,9 +1007,6 @@ export default function OttPlayerPage() {
   // Register PWA Service Worker, Install prompt, and local Watchlist/SyncCode
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!partySenderIdRef.current) {
-      partySenderIdRef.current = Math.random().toString(36).slice(2, 10);
-    }
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
@@ -1060,69 +1051,6 @@ export default function OttPlayerPage() {
     };
   }, [mediaInfo, watchHistory, historyMetaMap]);
 
-  // Watch Party SSE sync connection
-  const broadcastParty = useCallback(
-    (action, overrides = {}) => {
-      if (!partyRoomId || applyingRemotePartyRef.current) return;
-      const v = videoRef.current;
-      const pos = v
-        ? useTransmux
-          ? transmuxOffsetRef.current + v.currentTime
-          : v.currentTime
-        : 0;
-      fetch(`/api/party/${encodeURIComponent(partyRoomId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mediaUrl: mediaInfo?.url || '',
-          title: activeEntry?.meta?.title || mediaInfo?.filename || '',
-          epIndex: activeIndex,
-          playing: v ? !v.paused : false,
-          currentTime: pos,
-          senderId: partySenderIdRef.current,
-          action,
-          ...overrides,
-        }),
-      }).catch(() => {});
-    },
-    [partyRoomId, mediaInfo, activeEntry, activeIndex, useTransmux]
-  );
-
-  useEffect(() => {
-    if (!partyRoomId || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`/api/party/${encodeURIComponent(partyRoomId)}`);
-    es.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        setPartyViewers(msg.viewers || 1);
-        if (!msg.senderId || msg.senderId === partySenderIdRef.current) return;
-        const v = videoRef.current;
-        if (!v) return;
-        applyingRemotePartyRef.current = true;
-        try {
-          if (typeof msg.currentTime === 'number') {
-            const cur = useTransmux ? transmuxOffsetRef.current + v.currentTime : v.currentTime;
-            if (Math.abs(cur - msg.currentTime) > 1.5) {
-              applySeekToTime(msg.currentTime, 'Party Sync');
-            }
-          }
-          if (msg.playing && v.paused) {
-            v.play().catch(() => {});
-          } else if (!msg.playing && !v.paused) {
-            v.pause();
-          }
-        } finally {
-          setTimeout(() => {
-            applyingRemotePartyRef.current = false;
-          }, 300);
-        }
-      } catch {
-        // ignore
-      }
-    };
-    return () => es.close();
-  }, [partyRoomId, useTransmux]);
-
   // Generate QR code for StreamVault direct-play Share link
   useEffect(() => {
     if (activeMenu !== 'share' || !mediaInfo?.url) {
@@ -1130,7 +1058,6 @@ export default function OttPlayerPage() {
     }
     const sp = new URLSearchParams({ url: mediaInfo.url });
     if (mediaInfo.kind === 'zip' || mediaInfo.kind === 'playlist') sp.set('ep', String(activeIndex));
-    if (partyRoomId) sp.set('party', partyRoomId);
     const sharePlayUrl = `${window.location.origin}/?${sp.toString()}`;
     let cancelled = false;
     QRCode.toDataURL(sharePlayUrl, {
@@ -1147,7 +1074,7 @@ export default function OttPlayerPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeMenu, mediaInfo, activeIndex, partyRoomId]);
+  }, [activeMenu, mediaInfo, activeIndex]);
 
   // Media Session API (lock-screen & Bluetooth headphone controls)
   useEffect(() => {
@@ -3773,14 +3700,10 @@ export default function OttPlayerPage() {
             autoPlay
             playsInline
             onLoadStart={() => setIsBuffering(true)}
-            onPlay={() => {
-              setPlaying(true);
-              broadcastParty('play');
-            }}
+            onPlay={() => setPlaying(true)}
             onPause={() => {
               setPlaying(false);
               persistProgressAndThumb(false);
-              broadcastParty('pause');
             }}
             onWaiting={() => {
               setIsBuffering(true);
@@ -4017,12 +3940,6 @@ export default function OttPlayerPage() {
         </div>
 
         <div className="ott-top-right">
-          {partyRoomId && (
-            <div className="party-pill" title="Watch Party active">
-              <span className="party-dot" />
-              <span>Party · {partyViewers || 1}</span>
-            </div>
-          )}
           <button
             type="button"
             className="circle-btn"
@@ -4304,7 +4221,6 @@ export default function OttPlayerPage() {
       {activeMenu === 'share' && (() => {
         const sp = new URLSearchParams({ url: mediaInfo.url });
         if (mediaInfo.kind === 'zip' || mediaInfo.kind === 'playlist') sp.set('ep', String(activeIndex));
-        if (partyRoomId) sp.set('party', partyRoomId);
         const sharePlayUrl =
           typeof window !== 'undefined' ? `${window.location.origin}/?${sp.toString()}` : '';
 
@@ -4387,23 +4303,6 @@ export default function OttPlayerPage() {
               </div>
 
               <div className="dl-footer">
-                <button
-                  type="button"
-                  className="dl-btn-cancel"
-                  onClick={() => {
-                    if (partyRoomId) {
-                      setPartyRoomId('');
-                      setPartyViewers(0);
-                      showToast('Left Watch Party');
-                    } else {
-                      const id = `party-${Math.random().toString(36).slice(2, 8)}`;
-                      setPartyRoomId(id);
-                      showToast('Watch Party started! Share the link or QR');
-                    }
-                  }}
-                >
-                  {partyRoomId ? 'Leave Party' : 'Start Watch Party'}
-                </button>
                 <button
                   type="button"
                   className="dl-btn-cancel"
