@@ -36,6 +36,10 @@ import {
   clearAllThumbs,
   deleteThumbBlobs,
   captureVideoWebpBlob,
+  saveOfflineDownload,
+  listOfflineDownloads,
+  getOfflineDownloadBlob,
+  deleteOfflineDownload,
 } from '@/lib/historyStore';
 
 function formatBytes(bytes) {
@@ -437,6 +441,9 @@ export default function OttPlayerPage() {
   const [syncMsg, setSyncMsg] = useState('');
   const [activeDownload, setActiveDownload] = useState(null); // { label, loaded, total, pct }
   const downloadAbortRef = useRef(null);
+  const [offlineDownloads, setOfflineDownloads] = useState([]);
+  const [dashFilter, setDashFilter] = useState('all'); // 'all' | 'watchlist' | 'zip' | 'offline'
+  const activeOfflineUrlRef = useRef('');
   const [hoverSeek, setHoverSeek] = useState(null); // { pct, time }
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [volHudPct, setVolHudPct] = useState(null); // number | null for vertical HUD
@@ -542,7 +549,9 @@ export default function OttPlayerPage() {
   );
 
   const activeEntry =
-    mediaInfo?.kind === 'zip' ? playableEntries[activeIndex] || null : null;
+    mediaInfo?.kind === 'zip' || mediaInfo?.kind === 'playlist'
+      ? playableEntries[activeIndex] || null
+      : null;
 
   const activeFilename = activeEntry
     ? activeEntry.shortName || activeEntry.name
@@ -572,6 +581,7 @@ export default function OttPlayerPage() {
   );
 
   const streamUrl = useMemo(() => {
+    if (mediaInfo?.kind === 'offline') return mediaInfo.url;
     if (!baseStreamPath || isHlsMode) return '';
     if (mediaInfo?.kind !== 'hls' && !probeReady) return '';
     return baseStreamPath;
@@ -1023,6 +1033,7 @@ export default function OttPlayerPage() {
     } catch {
       // ignore
     }
+    listOfflineDownloads().then((rows) => setOfflineDownloads(rows));
     return () => window.removeEventListener('beforeinstallprompt', onBip);
   }, []);
 
@@ -1878,6 +1889,31 @@ export default function OttPlayerPage() {
     setUseSeekCache(false);
     setControlsVisible(true);
     setIsBuffering(true);
+  }
+
+  async function playOfflineItem(item) {
+    const blob = await getOfflineDownloadBlob(item.id);
+    if (!blob) {
+      showToast('Offline file not found');
+      return;
+    }
+    if (activeOfflineUrlRef.current) {
+      URL.revokeObjectURL(activeOfflineUrlRef.current);
+    }
+    const objUrl = URL.createObjectURL(blob);
+    activeOfflineUrlRef.current = objUrl;
+    setMediaInfo({
+      kind: 'offline',
+      url: objUrl,
+      filename: item.name,
+      size: item.size || blob.size,
+      supportsRange: true,
+    });
+    setEntries([]);
+    setActiveIndex(0);
+    setProbeReady(true);
+    setUseSeekCache(false);
+    setControlsVisible(true);
   }
 
   function toggleWatchlistItem(item) {
@@ -2851,6 +2887,14 @@ export default function OttPlayerPage() {
       }
 
       const blob = new Blob(chunks);
+      await saveOfflineDownload({
+        id: downloadUrl,
+        name: cleanName,
+        size: blob.size,
+        savedAt: Date.now(),
+        blob,
+      });
+      listOfflineDownloads().then((rows) => setOfflineDownloads(rows));
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
@@ -2860,8 +2904,8 @@ export default function OttPlayerPage() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
       setActiveDownload(null);
-      showToast(`Downloaded ${cleanName}!`);
-      showPwaNotification('Download Complete', `${cleanName} is ready.`);
+      showToast(`Saved ${cleanName} (Offline & Downloads)!`);
+      showPwaNotification('Download Complete', `${cleanName} saved to Downloads & StreamVault Offline.`);
     } catch (err) {
       setActiveDownload(null);
       if (err?.name === 'AbortError') {
@@ -3474,77 +3518,221 @@ export default function OttPlayerPage() {
           </div>
         </div>
 
-        {watchHistory.length > 0 && (
-          <div className="dash-section">
-            <div className="dash-header">
-              <span className="dash-title">Continue Watching</span>
-              <input
-                className="dash-search"
-                type="search"
-                placeholder="Search history..."
-                value={dashSearch}
-                onChange={(e) => setDashSearch(e.target.value)}
-              />
-            </div>
+        {(watchHistory.length > 0 || offlineDownloads.length > 0) && (() => {
+          const heroItem = watchHistory[0] || null;
+          const heroMeta = heroItem ? historyMetaMap[heroItem.url] : null;
+          const heroThumb = heroItem
+            ? heroMeta?.backdrop || heroMeta?.poster || historyThumbs[heroItem.url] || ''
+            : '';
+          const heroPct =
+            heroItem && heroItem.duration > 0 && heroItem.lastTime > 0
+              ? Math.min(100, Math.round((heroItem.lastTime / heroItem.duration) * 100))
+              : 0;
+          const heroRemMin =
+            heroItem && heroItem.duration > heroItem.lastTime
+              ? Math.max(1, Math.round((heroItem.duration - heroItem.lastTime) / 60))
+              : 0;
 
-            <div className="dash-grid">
-              {watchHistory
-                .filter((h) => !dashSearch || h.title.toLowerCase().includes(dashSearch.toLowerCase()))
-                .slice(0, 8)
-                .map((item) => {
-                  const meta = historyMetaMap[item.url];
-                  const thumb = meta?.backdrop || meta?.poster || historyThumbs[item.url] || '';
-                  const pct =
-                    item.duration > 0 && item.lastTime > 0
-                      ? Math.min(100, Math.round((item.lastTime / item.duration) * 100))
-                      : 0;
-                  const saved = watchlist.some((w) => w.url === item.url);
-                  return (
-                    <div
-                      key={item.url}
-                      className="dash-card"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0);
-                      }}
-                    >
-                      <div className="dash-card-media">
-                        {thumb ? <img src={thumb} alt={item.title} /> : <IconPlay size={22} />}
-                        {meta?.rating && <span className="dash-card-rating">★ {meta.rating}</span>}
-                        {pct > 0 && (
-                          <div className="history-progress-track">
-                            <div className="history-progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                        )}
-                      </div>
-                      <div className="dash-card-body">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <div className="dash-card-title">{meta?.showName || item.title}</div>
-                          <button
-                            type="button"
-                            className="history-hdr-btn"
-                            style={{ padding: '2px 6px', fontSize: 10 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleWatchlistItem(item);
-                            }}
-                          >
-                            {saved ? '★' : '☆'}
-                          </button>
-                        </div>
-                        <div className="dash-card-sub">
-                          {item.episodeLabel ? `${item.episodeLabel} · ` : ''}
-                          {meta?.overview || `${item.kind === 'zip' ? 'ZIP Series' : 'Video'} · ${formatRelativeTime(item.updatedAt)}`}
-                        </div>
-                      </div>
+          const filteredHistory = watchHistory.filter((h) => {
+            if (dashSearch && !h.title.toLowerCase().includes(dashSearch.toLowerCase())) return false;
+            if (dashFilter === 'watchlist') return watchlist.some((w) => w.url === h.url);
+            if (dashFilter === 'zip') return h.kind === 'zip';
+            return true;
+          });
+
+          const filteredOffline = offlineDownloads.filter(
+            (o) => !dashSearch || o.name.toLowerCase().includes(dashSearch.toLowerCase())
+          );
+
+          return (
+            <div className="dash-section">
+              {heroItem && dashFilter === 'all' && !dashSearch && (
+                <div
+                  className="dash-hero"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() =>
+                    loadStreamFromUrl(heroItem.url, heroItem.episodeIndex || 0, heroItem.lastTime || 0)
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      loadStreamFromUrl(heroItem.url, heroItem.episodeIndex || 0, heroItem.lastTime || 0);
+                    }
+                  }}
+                >
+                  {heroThumb && <img className="dash-hero-bg" src={heroThumb} alt={heroItem.title} />}
+                  <div className="dash-hero-grad" />
+                  <div className="dash-hero-content">
+                    <div className="dash-hero-badges">
+                      <span className="dash-hero-tag">RESUME</span>
+                      {heroItem.episodeLabel && <span>{heroItem.episodeLabel}</span>}
+                      {heroMeta?.rating && <span style={{ color: '#fbbf24' }}>★ {heroMeta.rating}</span>}
+                      {heroRemMin > 0 && <span style={{ color: '#9ca3af' }}>{heroRemMin}m left</span>}
                     </div>
-                  );
-                })}
+                    <div className="dash-hero-title">{heroMeta?.showName || heroItem.title}</div>
+                    {heroMeta?.overview && <div className="dash-hero-desc">{heroMeta.overview}</div>}
+                    <div className="dash-hero-actions">
+                      <button type="button" className="dash-hero-btn">
+                        <IconPlay size={14} /> Resume Watching
+                      </button>
+                    </div>
+                  </div>
+                  {heroPct > 0 && (
+                    <div className="history-progress-track">
+                      <div className="history-progress-fill" style={{ width: `${heroPct}%` }} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="dash-header">
+                <div className="dash-filters">
+                  {[
+                    { id: 'all', label: 'Continue Watching' },
+                    { id: 'watchlist', label: `Watchlist (${watchlist.length})` },
+                    { id: 'zip', label: 'ZIP Series' },
+                    { id: 'offline', label: `Offline (${offlineDownloads.length})` },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className={`dash-filter-pill ${dashFilter === tab.id ? 'active' : ''}`}
+                      onClick={() => setDashFilter(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="dash-search"
+                  type="search"
+                  placeholder="Search..."
+                  value={dashSearch}
+                  onChange={(e) => setDashSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="dash-grid">
+                {dashFilter === 'offline' ? (
+                  filteredOffline.length === 0 ? (
+                    <div style={{ color: 'var(--muted)', fontSize: 12, padding: '12px 4px' }}>
+                      No offline downloads yet. Download any episode/video (&le;1.2 GB) to play offline here.
+                    </div>
+                  ) : (
+                    filteredOffline.map((off) => (
+                      <div
+                        key={off.id}
+                        className="dash-card"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => playOfflineItem(off)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') playOfflineItem(off);
+                        }}
+                      >
+                        <div className="dash-card-media">
+                          <IconPlay size={22} />
+                          <span className="dash-card-ep">OFFLINE</span>
+                          <span className="dash-card-rating">{formatBytes(off.size)}</span>
+                        </div>
+                        <div className="dash-card-body">
+                          <div className="dash-card-title">{off.name}</div>
+                          <div className="dash-card-sub">
+                            Saved {formatRelativeTime(off.savedAt)} · Ready offline
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="dash-card-del"
+                          title="Delete offline file"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteOfflineDownload(off.id).then(() =>
+                              listOfflineDownloads().then((rows) => setOfflineDownloads(rows))
+                            );
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))
+                  )
+                ) : (
+                  filteredHistory.slice(0, 10).map((item) => {
+                    const meta = historyMetaMap[item.url];
+                    const thumb = meta?.backdrop || meta?.poster || historyThumbs[item.url] || '';
+                    const pct =
+                      item.duration > 0 && item.lastTime > 0
+                        ? Math.min(100, Math.round((item.lastTime / item.duration) * 100))
+                        : 0;
+                    const remMin =
+                      item.duration > item.lastTime
+                        ? Math.max(1, Math.round((item.duration - item.lastTime) / 60))
+                        : 0;
+                    const saved = watchlist.some((w) => w.url === item.url);
+                    return (
+                      <div
+                        key={item.url}
+                        className="dash-card"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0);
+                        }}
+                      >
+                        <div className="dash-card-media">
+                          {thumb ? <img src={thumb} alt={item.title} /> : <IconPlay size={22} />}
+                          {item.episodeLabel && <span className="dash-card-ep">{item.episodeLabel}</span>}
+                          {meta?.rating && <span className="dash-card-rating">★ {meta.rating}</span>}
+                          {pct > 0 && (
+                            <div className="history-progress-track">
+                              <div className="history-progress-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                          )}
+                        </div>
+                        <div className="dash-card-body">
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <div className="dash-card-title">{meta?.showName || item.title}</div>
+                            <button
+                              type="button"
+                              className="history-hdr-btn"
+                              style={{ padding: '2px 6px', fontSize: 10 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleWatchlistItem(item);
+                              }}
+                            >
+                              {saved ? '★' : '☆'}
+                            </button>
+                          </div>
+                          <div className="dash-card-sub">
+                            {remMin > 0 ? `${remMin}m left · ` : ''}
+                            {meta?.overview || `${item.kind === 'zip' ? 'ZIP Series' : 'Video'} · ${formatRelativeTime(item.updatedAt)}`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="dash-card-del"
+                          title="Remove from history"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const remaining = watchHistory.filter((h) => h.url !== item.url);
+                            setWatchHistory(remaining);
+                            localStorage.setItem('streamvault_history', JSON.stringify(remaining));
+                            deleteThumbBlobs([item.url]);
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {syncModalOpen && (
           <div className="ott-modal-backdrop" onClick={() => setSyncModalOpen(false)}>
