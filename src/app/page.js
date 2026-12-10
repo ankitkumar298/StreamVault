@@ -2633,7 +2633,9 @@ export default function OttPlayerPage() {
           <button
             type="button"
             className="circle-btn"
-            title="Back to Link Loader"
+            data-tip="Back"
+            data-tip-pos="bottom"
+            data-tip-align="left"
             onClick={async () => {
               await Promise.race([
                 persistProgressAndThumb(true),
@@ -2673,7 +2675,9 @@ export default function OttPlayerPage() {
           <button
             type="button"
             className="circle-btn"
-            title="Episodes"
+            data-tip="View All Episodes"
+            data-tip-pos="bottom"
+            data-tip-align="right"
             onClick={() => {
               kickBtn('epTop');
               setActiveMenu(activeMenu === 'episodes' ? null : 'episodes');
@@ -2689,7 +2693,9 @@ export default function OttPlayerPage() {
           <button
             type="button"
             className="circle-btn"
-            title="Download"
+            data-tip="Download & Share"
+            data-tip-pos="bottom"
+            data-tip-align="right"
             onClick={() => {
               kickBtn('dl');
               setDownloadChoice('current');
@@ -3232,6 +3238,8 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn"
+              data-tip={playing ? 'Pause' : 'Play'}
+              data-tip-align="left"
               onClick={() => {
                 kickBtn('play');
                 togglePlay();
@@ -3249,6 +3257,7 @@ export default function OttPlayerPage() {
               <button
                 type="button"
                 className="ctrl-btn"
+                data-tip={muted || volume === 0 ? 'Unmute' : 'Mute'}
                 onClick={() => {
                   kickBtn('mute');
                   toggleMute();
@@ -3277,7 +3286,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
-              title="Back 10s"
+              data-tip="Rewind 10s"
               onClick={() => {
                 setSeekBtnKick((k) => ({ ...k, back: k.back + 1 }));
                 triggerTouchSeek('left');
@@ -3293,7 +3302,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
-              title="Forward 10s"
+              data-tip="Forward 10s"
               onClick={() => {
                 setSeekBtnKick((k) => ({ ...k, fwd: k.fwd + 1 }));
                 triggerTouchSeek('right');
@@ -3312,7 +3321,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
-              title="Picture-in-Picture"
+              data-tip="Picture-in-Picture"
               onClick={() => {
                 kickBtn('pip');
                 togglePiP();
@@ -3328,7 +3337,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
-              title="Screen & Aspect Ratio"
+              data-tip="Screen & Aspect"
               onClick={() => {
                 kickBtn('screen');
                 setActiveMenu(activeMenu === 'screen' ? null : 'screen');
@@ -3350,6 +3359,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn"
+              data-tip="Playback Speed"
               onClick={() => {
                 kickBtn('speed');
                 setActiveMenu(activeMenu === 'speed' ? null : 'speed');
@@ -3366,6 +3376,7 @@ export default function OttPlayerPage() {
               <button
                 type="button"
                 className="ctrl-btn"
+                data-tip="View All Episodes"
                 onClick={() => {
                   kickBtn('episodes');
                   setActiveMenu(activeMenu === 'episodes' ? null : 'episodes');
@@ -3383,6 +3394,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn amber"
+              data-tip="Audio & Boost"
               onClick={() => {
                 kickBtn('audio');
                 setActiveMenu(activeMenu === 'audio' ? null : 'audio');
@@ -3399,6 +3411,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className={`ctrl-btn ${activeSubTrack && subtitleEnabled ? 'amber' : ''}`}
+              data-tip="Subtitles"
               onClick={() => {
                 kickBtn('cc');
                 setActiveMenu(activeMenu === 'subtitles' ? null : 'subtitles');
@@ -3417,6 +3430,7 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
+              data-tip="Quality & Buffer"
               onClick={() => {
                 kickBtn('quality');
                 setActiveMenu(activeMenu === 'quality' ? null : 'quality');
@@ -3433,7 +3447,8 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn"
-              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              data-tip={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              data-tip-align="right"
               onClick={() => {
                 kickBtn('fs');
                 toggleFullscreen();
