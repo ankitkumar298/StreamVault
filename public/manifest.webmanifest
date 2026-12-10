@@ -1,18 +1,38 @@
 {
+  "id": "/",
   "name": "StreamVault OTT Player",
   "short_name": "StreamVault",
-  "description": "Stream movies, series, and .zip archives directly with Watch Party and Sync.",
+  "description": "Stream movies, series, and .zip archives directly with Offline Library and Cloud Sync.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#07080c",
   "theme_color": "#ff9000",
   "orientation": "any",
   "icons": [
     {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }
