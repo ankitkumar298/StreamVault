@@ -253,8 +253,6 @@ export default function OttPlayerPage() {
   const [touchSeekZone, setTouchSeekZone] = useState(null); // { side: 'left' | 'right', seconds: number }
   const [seekBtnKick, setSeekBtnKick] = useState({ back: 0, fwd: 0 });
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [drawerDragY, setDrawerDragY] = useState(0);
-  const [drawerDragging, setDrawerDragging] = useState(false);
   const [seriesMeta, setSeriesMeta] = useState({ checked: false, showName: '', map: {} });
   const [epFrameThumbs, setEpFrameThumbs] = useState({});
   const [epProgress, setEpProgress] = useState({});
@@ -298,7 +296,18 @@ export default function OttPlayerPage() {
   const subStartSecRef = useRef(0);
   const netRetryRef = useRef(0);
   const epFrameThumbsRef = useRef({});
-  const drawerDragRef = useRef({ active: false, pointerId: null, startY: 0, dy: 0 });
+  const drawerElRef = useRef(null);
+  const drawerDragRef = useRef({
+    active: false,
+    pointerId: null,
+    startY: 0,
+    lastY: 0,
+    lastTime: 0,
+    vy: 0,
+    baseY: 0,
+    currentY: 0,
+    rafId: 0,
+  });
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -1438,48 +1447,93 @@ export default function OttPlayerPage() {
   useEffect(() => {
     if (activeMenu !== 'episodes') {
       setDrawerExpanded(false);
-      setDrawerDragY(0);
-      setDrawerDragging(false);
+      if (drawerElRef.current) {
+        drawerElRef.current.classList.remove('dragging');
+        drawerElRef.current.style.transform = '';
+      }
     }
   }, [activeMenu]);
 
   function handleDrawerPointerDown(e) {
     if (e.target.closest('button')) return;
+    const el = drawerElRef.current;
+    if (!el || isFullscreen) return;
     e.stopPropagation();
+    const h = el.offsetHeight || window.innerHeight * 0.92;
+    const baseY = drawerExpanded ? 0 : Math.round(h * (26 / 92));
     drawerDragRef.current = {
       active: true,
       pointerId: e.pointerId,
       startY: e.clientY,
-      dy: 0,
+      lastY: e.clientY,
+      lastTime: performance.now(),
+      vy: 0,
+      baseY,
+      currentY: baseY,
+      rafId: 0,
     };
-    setDrawerDragging(true);
+    el.classList.add('dragging');
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }
 
   function handleDrawerPointerMove(e) {
     const d = drawerDragRef.current;
-    if (!d.active || d.pointerId !== e.pointerId) return;
-    const dy = e.clientY - d.startY;
-    d.dy = dy;
-    setDrawerDragY(dy);
+    const el = drawerElRef.current;
+    if (!d.active || d.pointerId !== e.pointerId || !el) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - d.lastTime);
+    d.vy = (e.clientY - d.lastY) / dt;
+    d.lastY = e.clientY;
+    d.lastTime = now;
+
+    const h = el.offsetHeight || window.innerHeight * 0.92;
+    const nextY = Math.max(0, Math.min(h, d.baseY + (e.clientY - d.startY)));
+    d.currentY = nextY;
+
+    if (!d.rafId) {
+      d.rafId = requestAnimationFrame(() => {
+        d.rafId = 0;
+        if (drawerElRef.current && d.active) {
+          drawerElRef.current.style.transform = `translate3d(0, ${d.currentY}px, 0)`;
+        }
+      });
+    }
   }
 
   function handleDrawerPointerEnd(e) {
     const d = drawerDragRef.current;
+    const el = drawerElRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
-    const dy = d.dy;
-    drawerDragRef.current = { active: false, pointerId: null, startY: 0, dy: 0 };
-    setDrawerDragging(false);
-    setDrawerDragY(0);
+    d.active = false;
+    if (d.rafId) {
+      cancelAnimationFrame(d.rafId);
+      d.rafId = 0;
+    }
 
-    if (dy > 85) {
-      if (drawerExpanded) {
+    const h = el ? el.offsetHeight || window.innerHeight * 0.92 : window.innerHeight * 0.92;
+    const defaultY = Math.round(h * (26 / 92));
+    const endY = d.currentY;
+    const vy = d.vy;
+
+    if (el) {
+      el.classList.remove('dragging');
+      el.style.transform = '';
+    }
+
+    if (vy > 0.45) {
+      if (drawerExpanded && endY < defaultY + 40) {
         setDrawerExpanded(false);
       } else {
         setActiveMenu(null);
       }
-    } else if (dy < -50) {
+    } else if (vy < -0.45) {
       setDrawerExpanded(true);
+    } else if (endY > defaultY + 95) {
+      setActiveMenu(null);
+    } else if (endY < defaultY * 0.5) {
+      setDrawerExpanded(true);
+    } else {
+      setDrawerExpanded(false);
     }
   }
 
@@ -3704,18 +3758,10 @@ export default function OttPlayerPage() {
 
       {/* EPISODES DRAWER (2/3 Bottom Sheet in Portrait, Smooth Right Slide in Landscape/Fullscreen) */}
       <aside
+        ref={drawerElRef}
         className={`ott-drawer ${activeMenu === 'episodes' ? 'open' : ''} ${
           drawerExpanded ? 'expanded' : ''
-        } ${drawerDragging ? 'dragging' : ''}`}
-        style={
-          activeMenu === 'episodes' && drawerDragging
-            ? drawerDragY > 0
-              ? { transform: `translateY(${drawerDragY}px)` }
-              : !drawerExpanded
-              ? { height: `min(92dvh, calc(66dvh + ${-drawerDragY}px))` }
-              : undefined
-            : undefined
-        }
+        }`}
         aria-hidden={activeMenu !== 'episodes'}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
