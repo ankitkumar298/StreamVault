@@ -2,6 +2,7 @@
 
 import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import Hls from 'hls.js';
+import QRCode from 'qrcode';
 import {
   IconBack,
   IconPlay,
@@ -248,6 +249,7 @@ export default function OttPlayerPage() {
   const [pendingVisualTime, setPendingVisualTime] = useState(null);
   const [downloadChoice, setDownloadChoice] = useState('current'); // 'current' | 'zip' | 'ep:<index>'
   const [dlDropdownOpen, setDlDropdownOpen] = useState(false);
+  const [shareQrDataUrl, setShareQrDataUrl] = useState('');
   const [touchSeekZone, setTouchSeekZone] = useState(null); // { side: 'left' | 'right', seconds: number }
   const [seekBtnKick, setSeekBtnKick] = useState({ back: 0, fwd: 0 });
   const [seriesMeta, setSeriesMeta] = useState({ checked: false, showName: '', map: {} });
@@ -288,6 +290,7 @@ export default function OttPlayerPage() {
   const singleTapTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
   const lastTouchTimeRef = useRef(0);
+  const autoLoadedQueryRef = useRef(false);
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -598,6 +601,48 @@ export default function OttPlayerPage() {
       controller.abort();
     };
   }, [subtitleEnabled, activeSubTrack]);
+
+  // Auto-play directly when opened with ?url=... (e.g. from Share link or QR scan)
+  useEffect(() => {
+    if (autoLoadedQueryRef.current) return;
+    autoLoadedQueryRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const sharedUrl = (params.get('url') || '').trim();
+    if (!sharedUrl || !/^https?:\/\//i.test(sharedUrl)) return;
+    const sharedEp = Number(params.get('ep') || '0');
+    const sharedTime = Number(params.get('t') || '0');
+    loadStreamFromUrl(
+      sharedUrl,
+      Number.isFinite(sharedEp) && sharedEp >= 0 ? sharedEp : 0,
+      Number.isFinite(sharedTime) && sharedTime >= 0 ? sharedTime : 0
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Generate QR code for StreamVault direct-play Share link
+  useEffect(() => {
+    if (activeMenu !== 'share' || !mediaInfo?.url) {
+      return;
+    }
+    const sp = new URLSearchParams({ url: mediaInfo.url });
+    if (mediaInfo.kind === 'zip') sp.set('ep', String(activeIndex));
+    const sharePlayUrl = `${window.location.origin}/?${sp.toString()}`;
+    let cancelled = false;
+    QRCode.toDataURL(sharePlayUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#0a0b10', light: '#ffffff' },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setShareQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setShareQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMenu, mediaInfo, activeIndex]);
 
   // Load Watch History from localStorage & migrate away any legacy base64 thumbs
   useEffect(() => {
@@ -1545,16 +1590,14 @@ export default function OttPlayerPage() {
     }
   }
 
-  async function copyVlcUrl() {
-    const target = streamUrl || baseStreamPath;
-    if (!target) return;
-    const full = `${window.location.origin}${target}`;
+  async function copyTextValue(text, successMsg) {
+    if (!text) return;
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(full);
+        await navigator.clipboard.writeText(text);
       } else {
         const ta = document.createElement('textarea');
-        ta.value = full;
+        ta.value = text;
         ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
@@ -1563,10 +1606,17 @@ export default function OttPlayerPage() {
         document.execCommand('copy');
         ta.remove();
       }
-      showToast('Stream URL copied! Paste in VLC → Open Network Stream');
+      showToast(successMsg);
     } catch {
       showToast('Copy failed — clipboard access was blocked by the browser');
     }
+  }
+
+  function copyVlcUrl() {
+    const target = streamUrl || baseStreamPath;
+    if (!target) return;
+    const full = `${window.location.origin}${target}`;
+    copyTextValue(full, 'VLC Stream URL copied!');
     setActiveMenu(null);
   }
 
@@ -2298,6 +2348,9 @@ export default function OttPlayerPage() {
               setMediaInfo(null);
               setEntries([]);
               setActiveMenu(null);
+              if (window.location.search) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
             }}
           >
             <IconBack />
@@ -2535,7 +2588,10 @@ export default function OttPlayerPage() {
                 <button
                   type="button"
                   className="dl-btn-share"
-                  onClick={copyVlcUrl}
+                  onClick={() => {
+                    setDlDropdownOpen(false);
+                    setActiveMenu('share');
+                  }}
                 >
                   <IconShare size={15} />
                   <span>Share</span>
@@ -2561,6 +2617,116 @@ export default function OttPlayerPage() {
                     }}
                   >
                     Download Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* CENTERED SHARE & QR MODAL */}
+      {activeMenu === 'share' && (() => {
+        const sp = new URLSearchParams({ url: mediaInfo.url });
+        if (mediaInfo.kind === 'zip') sp.set('ep', String(activeIndex));
+        const sharePlayUrl =
+          typeof window !== 'undefined' ? `${window.location.origin}/?${sp.toString()}` : '';
+
+        return (
+          <div
+            className="ott-modal-backdrop"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveMenu(null);
+            }}
+          >
+            <div className="ott-dl-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="pop-header">
+                <span>SHARE &amp; QR CODE</span>
+                <button
+                  type="button"
+                  className="pop-close"
+                  onClick={() => setActiveMenu(null)}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              <div className="dl-body">
+                {shareQrDataUrl && (
+                  <div className="share-qr-wrap">
+                    <div className="share-qr-frame">
+                      <img src={shareQrDataUrl} alt="Scan QR to play on StreamVault" />
+                    </div>
+                    <div className="share-qr-hint">
+                      Scan with your phone camera to open in Chrome and play directly on StreamVault
+                    </div>
+                  </div>
+                )}
+
+                <span className="share-field-label">Entered Link</span>
+                <div className="share-link-row">
+                  <input
+                    className="share-link-input"
+                    type="text"
+                    readOnly
+                    value={mediaInfo.url}
+                    onClick={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    className="share-copy-btn"
+                    onClick={() => copyTextValue(mediaInfo.url, 'Entered link copied!')}
+                  >
+                    Copy
+                  </button>
+                </div>
+
+                <span className="share-field-label">StreamVault Direct-Play Link</span>
+                <div className="share-link-row">
+                  <input
+                    className="share-link-input"
+                    type="text"
+                    readOnly
+                    value={sharePlayUrl}
+                    onClick={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    className="share-copy-btn"
+                    onClick={() =>
+                      copyTextValue(sharePlayUrl, 'StreamVault direct-play link copied!')
+                    }
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+
+              <div className="dl-footer">
+                <button
+                  type="button"
+                  className="dl-btn-cancel"
+                  onClick={copyVlcUrl}
+                >
+                  Copy VLC URL
+                </button>
+                <div className="dl-footer-right">
+                  <button
+                    type="button"
+                    className="dl-btn-cancel"
+                    onClick={() => setActiveMenu('download')}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="dl-btn-primary"
+                    onClick={() =>
+                      copyTextValue(sharePlayUrl, 'StreamVault direct-play link copied!')
+                    }
+                  >
+                    Copy Play Link
                   </button>
                 </div>
               </div>
