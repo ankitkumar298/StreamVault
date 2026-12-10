@@ -292,6 +292,9 @@ export default function OttPlayerPage() {
   const lastTouchTimeRef = useRef(0);
   const touchDragRef = useRef(null);
   const autoLoadedQueryRef = useRef(false);
+  const subStartSecRef = useRef(0);
+  const netRetryRef = useRef(0);
+  const epFrameThumbsRef = useRef({});
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -388,12 +391,30 @@ export default function OttPlayerPage() {
           videoRef.current?.play().catch(() => {});
         });
 
+        hls.on(Hls.Events.FRAG_BUFFERED, () => {
+          if (cancelled) return;
+          if (videoRef.current && videoRef.current.readyState >= 3) {
+            setIsBuffering(false);
+          }
+        });
+
+        let mediaRecoveries = 0;
+        let netRecoveries = 0;
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (!data?.fatal || cancelled) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+            mediaRecoveries++;
             hls.recoverMediaError();
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            hls.startLoad();
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoveries < 3) {
+            netRecoveries++;
+            setTimeout(() => {
+              if (!cancelled && hlsRef.current === hls) {
+                hls.startLoad();
+              }
+            }, 400);
+          } else {
+            setIsBuffering(false);
+            showToast('Stream interrupted — tap play or seek slightly to resume');
           }
         });
       } else if (videoRef.current.canPlayType('application/vnd.apple.mpegurl')) {
@@ -579,8 +600,15 @@ export default function OttPlayerPage() {
               ? transmuxOffset + (v?.currentTime || 0)
               : v?.currentTime || 0;
           if (livePos > 30) {
-            fetchUrl = `${fetchUrl}&start=${Math.max(0, Math.floor(livePos - 15))}`;
+            const startVal = Math.max(0, Math.floor(livePos - 15));
+            fetchUrl = `${fetchUrl}&start=${startVal}`;
+            subStartSecRef.current = startVal;
+          } else {
+            subStartSecRef.current = 0;
           }
+        } else {
+          const m = fetchUrl.match(/[?&]start=(\d+)/);
+          subStartSecRef.current = m ? Number(m[1]) : 0;
         }
         const res = await fetch(fetchUrl, { signal: controller.signal });
         if (!res.ok || !res.body) {
@@ -828,10 +856,17 @@ export default function OttPlayerPage() {
     [mediaInfo, activeIndex, useTransmux, transmuxOffset, probedInfo, baseStreamPath]
   );
 
+  useEffect(() => {
+    epFrameThumbsRef.current = epFrameThumbs;
+  }, [epFrameThumbs]);
+
   // Fetch series episode details + load saved per-episode progress for .zip archives
   useEffect(() => {
     if (mediaInfo?.kind !== 'zip' || playableEntries.length === 0) {
       setSeriesMeta({ checked: false, showName: '', map: {} });
+      Object.values(epFrameThumbsRef.current).forEach((u) => {
+        if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+      });
       setEpFrameThumbs({});
       setEpProgress({});
       return;
@@ -1171,6 +1206,8 @@ export default function OttPlayerPage() {
     manualBufferLockRef.current = false;
     autoSwitchedSaverRef.current = false;
     stallTimesRef.current = [];
+    netRetryRef.current = 0;
+    subStartSecRef.current = 0;
     sessionBrightThumbRef.current = false;
     knownDurationRef.current = 0;
     pendingRestoreTimeRef.current = resumeTime > 2 ? resumeTime : 0;
@@ -1851,10 +1888,20 @@ export default function OttPlayerPage() {
   function selectEpisode(idx) {
     if (idx < 0 || idx >= playableEntries.length || idx === activeIndex) return;
     if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+    if (hlsSessionIdRef.current) {
+      fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+      hlsSessionIdRef.current = '';
+    }
     seekAccumRef.current = 0;
     touchSeekRef.current = null;
     setTouchSeekZone(null);
     clearVisualSeekTime();
+    pendingRestoreTimeRef.current = 0;
+    subStartSecRef.current = 0;
+    netRetryRef.current = 0;
+    stallTimesRef.current = [];
     setIsBuffering(true);
     setCurrentTime(0);
     setDuration(0);
@@ -2302,9 +2349,21 @@ export default function OttPlayerPage() {
               }
             }}
             onSeeking={() => setIsBuffering(true)}
-            onSeeked={() => {
+            onSeeked={(e) => {
               setIsBuffering(false);
               clearVisualSeekTime();
+              const v = e.currentTarget;
+              const nowPos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
+              if (
+                subtitleEnabled &&
+                activeSubTrack?.url?.startsWith('/api/extract-sub') &&
+                subStartSecRef.current > 0 &&
+                nowPos < subStartSecRef.current - 5
+              ) {
+                const base = activeSubTrack.url.split('&start=')[0];
+                const newStart = nowPos > 25 ? Math.max(0, Math.floor(nowPos - 10)) : 0;
+                setSelectedSubUrl(newStart > 0 ? `${base}&start=${newStart}` : base);
+              }
             }}
             onLoadedData={() => {
               setIsBuffering(false);
@@ -2372,8 +2431,26 @@ export default function OttPlayerPage() {
               }
             }}
             onError={(e) => {
-              const errCode = e.currentTarget?.error?.code;
-              if (!forceTranscode && (errCode === 3 || errCode === 4 || !useTransmux)) {
+              const v = e.currentTarget;
+              const errCode = v?.error?.code;
+              if (errCode === 2 && !useTransmux && netRetryRef.current < 2) {
+                netRetryRef.current++;
+                pendingRestoreTimeRef.current = v.currentTime || pendingRestoreTimeRef.current;
+                setIsBuffering(true);
+                showToast('Network drop — retrying stream...');
+                setTimeout(() => {
+                  v?.load?.();
+                }, 450);
+                return;
+              }
+              if ((errCode === 3 || errCode === 4) && !useTransmux && !forceTranscode) {
+                setIsBuffering(true);
+                setTransmuxOffset(Math.floor(v?.currentTime || 0));
+                setUseTransmux(true);
+                showToast('Optimizing stream container...');
+                return;
+              }
+              if (!forceTranscode && (errCode === 3 || errCode === 4)) {
                 setIsBuffering(true);
                 setForceTranscode(true);
                 setUseTransmux(true);

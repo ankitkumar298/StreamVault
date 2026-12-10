@@ -189,6 +189,9 @@ export async function GET(request) {
       status: 415,
     });
   } catch (err) {
+    if (request.signal?.aborted || err?.name === 'AbortError') {
+      return new Response(null, { status: 499 });
+    }
     return new Response(err?.message || 'ZIP stream failed', { status: 500 });
   }
 }
