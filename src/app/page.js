@@ -409,6 +409,18 @@ export default function OttPlayerPage() {
           videoRef.current?.play().catch(() => {});
         });
 
+        hls.on(Hls.Events.LEVEL_LOADED, (_evt, data) => {
+          if (cancelled) return;
+          const levelDur = data?.details?.totalduration;
+          if (Number.isFinite(levelDur) && levelDur > 5) {
+            const fullDur = transmuxOffset + levelDur;
+            if (fullDur > knownDurationRef.current) {
+              knownDurationRef.current = fullDur;
+              setDuration(fullDur);
+            }
+          }
+        });
+
         hls.on(Hls.Events.FRAG_BUFFERED, () => {
           if (cancelled) return;
           if (videoRef.current && videoRef.current.readyState >= 3) {
@@ -1403,11 +1415,31 @@ export default function OttPlayerPage() {
     setPendingVisualTime(null);
   }
 
+  function canVideoSeekNatively(v, target) {
+    if (!v || v.readyState < 1 || !v.seekable || v.seekable.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < v.seekable.length; i++) {
+      if (target >= v.seekable.start(i) && target <= v.seekable.end(i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getEffectiveDuration() {
+    return Math.max(
+      probedInfo?.duration || 0,
+      knownDurationRef.current,
+      !useTransmux && Number.isFinite(duration) ? duration : 0
+    );
+  }
+
   function seekBy(seconds) {
     lastUserSeekAtRef.current = Date.now();
     const v = videoRef.current;
     if (!v || Number.isNaN(v.currentTime)) return;
-    const totalDur = duration || probedInfo?.duration || 0;
+    const totalDur = getEffectiveDuration();
     const livePos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
     const basePos =
       virtualSeekBaseRef.current !== null ? virtualSeekBaseRef.current : livePos;
@@ -1436,8 +1468,10 @@ export default function OttPlayerPage() {
       scheduleTransmuxSeek(target);
     } else if (v.readyState < 1) {
       pendingRestoreTimeRef.current = target;
-    } else {
+    } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
+    } else {
+      scheduleTransmuxSeek(target);
     }
     seekAccumRef.current += seconds;
     const totalDelta = seekAccumRef.current;
@@ -1693,7 +1727,7 @@ export default function OttPlayerPage() {
 
   function computeSeekFromPointer(clientX) {
     const bar = seekBarRef.current;
-    const totalDur = duration || probedInfo?.duration || 0;
+    const totalDur = getEffectiveDuration();
     if (!bar || !totalDur) return null;
     const rect = bar.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -1704,7 +1738,7 @@ export default function OttPlayerPage() {
     lastUserSeekAtRef.current = Date.now();
     const v = videoRef.current;
     if (!v) return;
-    const totalDur = duration || probedInfo?.duration || 0;
+    const totalDur = getEffectiveDuration();
     const localTarget = useTransmux ? target - transmuxOffset : target;
     lastIntendedSeekRef.current = { time: target, at: Date.now() };
     lockVisualSeekTime(target);
@@ -1731,8 +1765,13 @@ export default function OttPlayerPage() {
       }
     } else if (v.readyState < 1) {
       pendingRestoreTimeRef.current = target;
-    } else {
+    } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
+    } else {
+      const floored = Math.floor(target);
+      setIsBuffering(true);
+      setTransmuxOffset(floored);
+      setUseTransmux(true);
     }
     triggerSeekOverlay(target, deltaLabel);
     wakeControls();
