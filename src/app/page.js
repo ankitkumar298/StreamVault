@@ -3650,9 +3650,13 @@ export default function OttPlayerPage() {
         </div>
       )}
 
-      {/* EPISODES RIGHT DRAWER (No Seasons Tab) */}
-      {activeMenu === 'episodes' && (
-        <aside className="ott-drawer" onClick={(e) => e.stopPropagation()}>
+      {/* EPISODES DRAWER (2/3 Bottom Sheet in Portrait, Smooth Right Slide in Landscape/Fullscreen) */}
+      <aside
+        className={`ott-drawer ${activeMenu === 'episodes' ? 'open' : ''}`}
+        aria-hidden={activeMenu !== 'episodes'}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
           <div className="drawer-tabs">
             <div className="drawer-tab-btns">
               <div className="drawer-tab active" style={{ textAlign: 'left', flex: 'none' }}>
@@ -3761,7 +3765,6 @@ export default function OttPlayerPage() {
             )}
           </div>
         </aside>
-      )}
     </div>
   );
 }

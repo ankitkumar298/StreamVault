@@ -1528,14 +1528,26 @@ body {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 430px;
-  max-width: 94vw;
+  width: min(430px, 88vw);
   background: rgba(14, 15, 20, 0.97);
   border-left: 1px solid var(--border);
   backdrop-filter: blur(20px);
   z-index: 45;
   display: flex;
   flex-direction: column;
+  transform: translateX(100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, visibility 0.28s;
+}
+
+.ott-drawer.open {
+  transform: translateX(0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .drawer-tabs {
@@ -1602,7 +1614,11 @@ body {
 .ep-list {
   flex: 1;
   overflow-y: auto;
-  padding: 6px 12px 20px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  touch-action: pan-y;
+  padding: 6px 12px 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2141,11 +2157,6 @@ body {
     height: 58px;
   }
 
-  .ott-drawer {
-    width: 100vw;
-    max-width: 100vw;
-  }
-
   .ott-dl-modal {
     max-width: 100%;
   }
@@ -2255,5 +2266,25 @@ body {
   .ott-stage:not(.is-fullscreen) .ott-ctrl-right {
     flex-wrap: nowrap;
     gap: 2px;
+  }
+
+  .ott-stage:not(.is-fullscreen) .ott-drawer {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 66dvh;
+    max-height: 66dvh;
+    border-left: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    border-top-left-radius: 18px;
+    border-top-right-radius: 18px;
+    transform: translateY(100%);
+  }
+
+  .ott-stage:not(.is-fullscreen) .ott-drawer.open {
+    transform: translateY(0);
   }
 }
