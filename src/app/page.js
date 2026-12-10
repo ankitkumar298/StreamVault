@@ -1033,19 +1033,11 @@ export default function OttPlayerPage() {
     return () => window.removeEventListener('beforeinstallprompt', onBip);
   }, []);
 
-  // Load Trending Dashboard & enrich Continue Watching cards when on Launcher
+  // Enrich Continue Watching cards when on Launcher
   useEffect(() => {
     if (mediaInfo) return;
     let cancelled = false;
-    if (trendingItems.length === 0) {
-      fetch('/api/series-meta?trending=1')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (!cancelled && Array.isArray(d?.items)) setTrendingItems(d.items);
-        })
-        .catch(() => {});
-    }
-    const toEnrich = watchHistory.slice(0, 6).filter((h) => !historyMetaMap[h.url]);
+    const toEnrich = watchHistory.slice(0, 8).filter((h) => !historyMetaMap[h.url]);
     for (const item of toEnrich) {
       const q = (item.title || '')
         .replace(/S\d{1,2}E\d{1,3}.*/i, '')
@@ -1064,7 +1056,7 @@ export default function OttPlayerPage() {
     return () => {
       cancelled = true;
     };
-  }, [mediaInfo, watchHistory, trendingItems.length, historyMetaMap]);
+  }, [mediaInfo, watchHistory, historyMetaMap]);
 
   // Watch Party SSE sync connection
   const broadcastParty = useCallback(
@@ -3408,16 +3400,14 @@ export default function OttPlayerPage() {
           </div>
         </div>
 
-        {(watchHistory.length > 0 || trendingItems.length > 0) && (
+        {watchHistory.length > 0 && (
           <div className="dash-section">
             <div className="dash-header">
-              <span className="dash-title">
-                {watchHistory.length > 0 ? 'Continue Watching & Trending' : 'Trending Shows'}
-              </span>
+              <span className="dash-title">Continue Watching</span>
               <input
                 className="dash-search"
                 type="search"
-                placeholder="Search dashboard..."
+                placeholder="Search history..."
                 value={dashSearch}
                 onChange={(e) => setDashSearch(e.target.value)}
               />
@@ -3426,7 +3416,7 @@ export default function OttPlayerPage() {
             <div className="dash-grid">
               {watchHistory
                 .filter((h) => !dashSearch || h.title.toLowerCase().includes(dashSearch.toLowerCase()))
-                .slice(0, 4)
+                .slice(0, 8)
                 .map((item) => {
                   const meta = historyMetaMap[item.url];
                   const thumb = meta?.backdrop || meta?.poster || historyThumbs[item.url] || '';
@@ -3478,32 +3468,6 @@ export default function OttPlayerPage() {
                     </div>
                   );
                 })}
-
-              {trendingItems
-                .filter((t) => !dashSearch || t.title.toLowerCase().includes(dashSearch.toLowerCase()))
-                .slice(0, 4)
-                .map((t) => (
-                  <div
-                    key={t.id}
-                    className="dash-card"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => showToast(`Paste a direct link for "${t.title}" above to stream`)}
-                  >
-                    <div className="dash-card-media">
-                      {t.backdrop || t.poster ? (
-                        <img src={t.backdrop || t.poster} alt={t.title} />
-                      ) : (
-                        <IconPlay size={22} />
-                      )}
-                      {t.rating && <span className="dash-card-rating">★ {t.rating}</span>}
-                    </div>
-                    <div className="dash-card-body">
-                      <div className="dash-card-title">{t.title} {t.year ? `(${t.year})` : ''}</div>
-                      <div className="dash-card-sub">{t.overview || 'Trending on StreamVault'}</div>
-                    </div>
-                  </div>
-                ))}
             </div>
           </div>
         )}
