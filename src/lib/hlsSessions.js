@@ -70,9 +70,9 @@ export async function startHlsSession({
     '-rw_timeout',
     '45000000',
     '-probesize',
-    '1000000',
+    '4000000',
     '-analyzeduration',
-    '1000000',
+    '3000000',
     // Do NOT throttle with -readrate when seeking inside a non-seekable (cache / DEFLATE method=8) stream
     ...(!(isNonSeekable && start > 0)
       ? [
@@ -176,7 +176,7 @@ export async function startHlsSession({
   // Wait until index.m3u8 & first segment are ready (typically ~0.6s-1.5s)
   const playlistPath = path.join(dir, 'index.m3u8');
   const seg0Path = path.join(dir, 'seg_00000.ts');
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 75000;
 
   while (Date.now() < deadline) {
     if (signal?.aborted || !sessions.has(sessionId)) {

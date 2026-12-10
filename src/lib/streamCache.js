@@ -9,9 +9,11 @@ if (!fs.existsSync(CACHE_DIR)) {
   fs.mkdirSync(CACHE_DIR, { recursive: true });
 }
 
-// Default YouTube-style lookahead (~2m for Auto, ~45s for Data Saver)
-const DEFAULT_AUTO_AHEAD = 40 * 1024 * 1024;
-const DEFAULT_SAVER_AHEAD = 10 * 1024 * 1024;
+// Default YouTube-style lookahead (~2m for Auto, ~45s for Data Saver), sized to handle high-bitrate 6GB-10GB films smoothly
+const DEFAULT_AUTO_AHEAD = 64 * 1024 * 1024;
+const DEFAULT_SAVER_AHEAD = 16 * 1024 * 1024;
+const IDLE_CACHE_TTL_MS = 20 * 60 * 1000;
+const ORPHAN_FILE_TTL_MS = 2 * 60 * 60 * 1000;
 
 // Persist across hot reloads in dev
 const globalStore = globalThis.__streamVaultCache || new Map();
@@ -68,8 +70,50 @@ export function setCacheMaxAhead(url, maxAheadBytes) {
   return entry;
 }
 
+export function cleanupStaleCache(activeKey = '') {
+  const now = Date.now();
+  // Evict idle in-memory entries so multi-GB temp files don't pile up
+  for (const [k, entry] of globalStore.entries()) {
+    if (k === activeKey) continue;
+    if (now - entry.lastReadAt > IDLE_CACHE_TTL_MS || entry.failed) {
+      stopCache(entry.url);
+    }
+  }
+  // Keep at most 2 active multi-GB cache entries at once
+  if (globalStore.size > 2) {
+    const sorted = [...globalStore.entries()]
+      .filter(([k]) => k !== activeKey)
+      .sort((a, b) => a[1].lastReadAt - b[1].lastReadAt);
+    while (globalStore.size > 2 && sorted.length > 0) {
+      const [, oldest] = sorted.shift();
+      stopCache(oldest.url);
+    }
+  }
+  // Sweep orphan .media files on disk from crashed/restarted sessions
+  fs.promises
+    .readdir(CACHE_DIR)
+    .then((files) => {
+      for (const file of files) {
+        if (!file.endsWith('.media')) continue;
+        const k = file.slice(0, -6);
+        if (globalStore.has(k)) continue;
+        const full = path.join(CACHE_DIR, file);
+        fs.promises
+          .stat(full)
+          .then((st) => {
+            if (now - st.mtimeMs > ORPHAN_FILE_TTL_MS) {
+              fs.promises.unlink(full).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
 export function startOrGetCache(url, initialMode = 'auto') {
   const key = getCacheKey(url);
+  cleanupStaleCache(key);
   const existing = globalStore.get(key);
   if (existing && !existing.failed) {
     return existing;

@@ -68,10 +68,10 @@ export async function GET(request) {
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
     const isHlsChunk = searchParams.get('hls') === '1';
     const chunkCap = isHlsChunk
-      ? 12 * 1024 * 1024
+      ? 16 * 1024 * 1024
       : mode === 'saver'
       ? 1024 * 1024
-      : 3 * 1024 * 1024;
+      : 4 * 1024 * 1024;
 
     if (!rawUrl || Number.isNaN(offset) || Number.isNaN(compSize) || Number.isNaN(uncompSize)) {
       return new Response('Missing or invalid ZIP entry parameters', { status: 400 });
@@ -109,8 +109,8 @@ export async function GET(request) {
       const parsedRange = parseByteRange(rangeHeader, uncompSize);
       const start = parsedRange ? parsedRange.start : 0;
       let end = parsedRange ? parsedRange.end : uncompSize - 1;
-      // Cap open-ended Range requests for Auto (3MB) vs Data Saver (1MB)
-      if (parsedRange && rangeHeader?.trim().endsWith('-')) {
+      // Cap open-ended Range requests for streaming (Auto 4MB / Saver 1MB / HLS 16MB), never cap full downloads
+      if (!asDownload && parsedRange && rangeHeader?.trim().endsWith('-')) {
         end = Math.min(end, start + chunkCap - 1);
       }
 

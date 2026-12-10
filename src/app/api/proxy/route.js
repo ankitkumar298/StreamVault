@@ -90,10 +90,10 @@ export async function GET(request) {
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
     const isHlsChunk = searchParams.get('hls') === '1';
     const chunkCap = isHlsChunk
-      ? 12 * 1024 * 1024
+      ? 16 * 1024 * 1024
       : mode === 'saver'
       ? 1024 * 1024
-      : 3 * 1024 * 1024;
+      : 4 * 1024 * 1024;
 
     if (!rawUrl) {
       return new Response('Missing url parameter', { status: 400 });
@@ -185,8 +185,8 @@ export async function GET(request) {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     };
     if (rangeHeader) {
-      // Cap open-ended Range requests (bytes=start-) for Auto (3MB) vs Data Saver (1MB)
-      const openMatch = rangeHeader.match(/^bytes=(\d+)-$/i);
+      // Cap open-ended Range requests (bytes=start-) for streaming, but never cap explicit downloads
+      const openMatch = !asDownload ? rangeHeader.match(/^bytes=(\d+)-$/i) : null;
       if (openMatch) {
         const s = Number(openMatch[1]);
         upstreamHeaders['Range'] = `bytes=${s}-${s + chunkCap - 1}`;

@@ -461,5 +461,9 @@ export async function getZipEntryDataOffset(url, localHeaderOffset) {
   const extraLen = buf.readUInt16LE(28);
   const dataOffset = localHeaderOffset + 30 + nameLen + extraLen;
   dataOffsetCache.set(key, dataOffset);
+  if (dataOffsetCache.size > 1000) {
+    const firstKey = dataOffsetCache.keys().next().value;
+    if (firstKey !== undefined) dataOffsetCache.delete(firstKey);
+  }
   return dataOffset;
 }

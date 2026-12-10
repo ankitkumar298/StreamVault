@@ -110,9 +110,9 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
     '-v',
     'quiet',
     '-probesize',
-    '5000000',
+    '10000000',
     '-analyzeduration',
-    '5000000',
+    '8000000',
     ...(isCacheStream ? ['-seekable', '0'] : []),
     '-print_format',
     'json',
@@ -121,7 +121,7 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
     inputUrl,
   ];
   const { stdout } = await execFileAsync(ffprobePath, args, {
-    timeout: 35000,
+    timeout: 45000,
     maxBuffer: 8 * 1024 * 1024,
   });
 
