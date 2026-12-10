@@ -1540,7 +1540,29 @@ body {
   visibility: hidden;
   pointer-events: none;
   will-change: transform;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, visibility 0.28s;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, visibility 0.28s;
+}
+
+.ott-drawer.dragging {
+  transition: none !important;
+}
+
+.drawer-handle-wrap {
+  display: none;
+}
+
+.drawer-handle-bar {
+  width: 46px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.34);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+
+.ott-drawer.dragging .drawer-handle-bar,
+.drawer-handle-wrap:active .drawer-handle-bar {
+  width: 56px;
+  background: var(--amber);
 }
 
 .ott-drawer.open {
@@ -2276,7 +2298,7 @@ body {
     width: 100%;
     max-width: 100%;
     height: 66dvh;
-    max-height: 66dvh;
+    max-height: 92dvh;
     border-left: none;
     border-top: 1px solid rgba(255, 255, 255, 0.14);
     border-top-left-radius: 18px;
@@ -2286,5 +2308,19 @@ body {
 
   .ott-stage:not(.is-fullscreen) .ott-drawer.open {
     transform: translateY(0);
+  }
+
+  .ott-stage:not(.is-fullscreen) .ott-drawer.expanded {
+    height: 92dvh;
+  }
+
+  .ott-stage:not(.is-fullscreen) .drawer-handle-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 10px 0 4px;
+    cursor: grab;
+    touch-action: none;
+    flex-shrink: 0;
   }
 }

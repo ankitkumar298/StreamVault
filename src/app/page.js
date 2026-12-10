@@ -252,6 +252,9 @@ export default function OttPlayerPage() {
   const [shareQrDataUrl, setShareQrDataUrl] = useState('');
   const [touchSeekZone, setTouchSeekZone] = useState(null); // { side: 'left' | 'right', seconds: number }
   const [seekBtnKick, setSeekBtnKick] = useState({ back: 0, fwd: 0 });
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
+  const [drawerDragY, setDrawerDragY] = useState(0);
+  const [drawerDragging, setDrawerDragging] = useState(false);
   const [seriesMeta, setSeriesMeta] = useState({ checked: false, showName: '', map: {} });
   const [epFrameThumbs, setEpFrameThumbs] = useState({});
   const [epProgress, setEpProgress] = useState({});
@@ -295,6 +298,7 @@ export default function OttPlayerPage() {
   const subStartSecRef = useRef(0);
   const netRetryRef = useRef(0);
   const epFrameThumbsRef = useRef({});
+  const drawerDragRef = useRef({ active: false, pointerId: null, startY: 0, dy: 0 });
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -1429,6 +1433,54 @@ export default function OttPlayerPage() {
       touchSeekRef.current = null;
       setTouchSeekZone(null);
     }, 1400);
+  }
+
+  useEffect(() => {
+    if (activeMenu !== 'episodes') {
+      setDrawerExpanded(false);
+      setDrawerDragY(0);
+      setDrawerDragging(false);
+    }
+  }, [activeMenu]);
+
+  function handleDrawerPointerDown(e) {
+    if (e.target.closest('button')) return;
+    e.stopPropagation();
+    drawerDragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      dy: 0,
+    };
+    setDrawerDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }
+
+  function handleDrawerPointerMove(e) {
+    const d = drawerDragRef.current;
+    if (!d.active || d.pointerId !== e.pointerId) return;
+    const dy = e.clientY - d.startY;
+    d.dy = dy;
+    setDrawerDragY(dy);
+  }
+
+  function handleDrawerPointerEnd(e) {
+    const d = drawerDragRef.current;
+    if (!d.active || d.pointerId !== e.pointerId) return;
+    const dy = d.dy;
+    drawerDragRef.current = { active: false, pointerId: null, startY: 0, dy: 0 };
+    setDrawerDragging(false);
+    setDrawerDragY(0);
+
+    if (dy > 85) {
+      if (drawerExpanded) {
+        setDrawerExpanded(false);
+      } else {
+        setActiveMenu(null);
+      }
+    } else if (dy < -50) {
+      setDrawerExpanded(true);
+    }
   }
 
   function handleVideoPointerDown(e) {
@@ -3652,12 +3704,38 @@ export default function OttPlayerPage() {
 
       {/* EPISODES DRAWER (2/3 Bottom Sheet in Portrait, Smooth Right Slide in Landscape/Fullscreen) */}
       <aside
-        className={`ott-drawer ${activeMenu === 'episodes' ? 'open' : ''}`}
+        className={`ott-drawer ${activeMenu === 'episodes' ? 'open' : ''} ${
+          drawerExpanded ? 'expanded' : ''
+        } ${drawerDragging ? 'dragging' : ''}`}
+        style={
+          activeMenu === 'episodes' && drawerDragging
+            ? drawerDragY > 0
+              ? { transform: `translateY(${drawerDragY}px)` }
+              : !drawerExpanded
+              ? { height: `min(92dvh, calc(66dvh + ${-drawerDragY}px))` }
+              : undefined
+            : undefined
+        }
         aria-hidden={activeMenu !== 'episodes'}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
-          <div className="drawer-tabs">
+          <div
+            className="drawer-handle-wrap"
+            onPointerDown={handleDrawerPointerDown}
+            onPointerMove={handleDrawerPointerMove}
+            onPointerUp={handleDrawerPointerEnd}
+            onPointerCancel={handleDrawerPointerEnd}
+          >
+            <div className="drawer-handle-bar" />
+          </div>
+          <div
+            className="drawer-tabs"
+            onPointerDown={handleDrawerPointerDown}
+            onPointerMove={handleDrawerPointerMove}
+            onPointerUp={handleDrawerPointerEnd}
+            onPointerCancel={handleDrawerPointerEnd}
+          >
             <div className="drawer-tab-btns">
               <div className="drawer-tab active" style={{ textAlign: 'left', flex: 'none' }}>
                 EPISODES
