@@ -405,6 +405,11 @@ export default function OttPlayerPage() {
           enableWorker: true,
           startFragPrefetch: true,
           lowLatencyMode: false,
+          maxBufferHole: 0.5,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 5,
+          fragLoadingTimeOut: 30000,
+          manifestLoadingTimeOut: 20000,
         });
         hlsRef.current = hls;
         hls.loadSource(playlistUrl);

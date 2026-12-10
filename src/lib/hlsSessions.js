@@ -53,6 +53,24 @@ export async function startHlsSession({
       stopHlsSession(id);
     }
   }
+  // Sweep orphan HLS directories on disk older than 1 hour
+  fs.promises
+    .readdir(HLS_ROOT)
+    .then((dirs) => {
+      for (const d of dirs) {
+        if (sessions.has(d)) continue;
+        const full = path.join(HLS_ROOT, d);
+        fs.promises
+          .stat(full)
+          .then((st) => {
+            if (now - st.mtimeMs > 60 * 60 * 1000) {
+              fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
 
   const sessionId = crypto.randomBytes(10).toString('hex');
   const dir = path.join(HLS_ROOT, sessionId);
@@ -126,6 +144,10 @@ export async function startHlsSession({
     '2',
     '-b:a',
     '192k',
+    '-threads',
+    '0',
+    '-max_muxing_queue_size',
+    '1024',
     '-f',
     'hls',
     '-hls_init_time',
@@ -193,7 +215,7 @@ export async function startHlsSession({
       stopHlsSession(sessionId);
       throw new Error(stderrLog.trim() || 'FFmpeg HLS failed');
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 50));
   }
 
   stopHlsSession(sessionId);

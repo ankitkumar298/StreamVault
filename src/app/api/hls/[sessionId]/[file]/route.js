@@ -19,6 +19,14 @@ export async function GET(_request, context) {
   }
 
   const filePath = path.join(session.dir, file);
+  // If FFmpeg is actively writing this segment, wait briefly instead of forcing a 404 retry
+  if (!fs.existsSync(/*turbopackIgnore: true*/ filePath) && !session.done && !session.failed) {
+    const waitDeadline = Date.now() + 1200;
+    while (Date.now() < waitDeadline && !session.done && !session.failed) {
+      await new Promise((r) => setTimeout(r, 40));
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) break;
+    }
+  }
   if (!fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
     return new Response('Not ready', { status: 404 });
   }

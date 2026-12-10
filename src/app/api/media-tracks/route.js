@@ -3,6 +3,10 @@ import { getInternalUrl, probeMediaTracks } from '@/lib/ffmpegTools';
 
 export const runtime = 'nodejs';
 
+const trackCache = globalThis.__streamVaultTrackCache || new Map();
+globalThis.__streamVaultTrackCache = trackCache;
+const TRACK_TTL_MS = 15 * 60 * 1000;
+
 export async function POST(request) {
   try {
     const body = await request.json();
@@ -20,7 +24,18 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Invalid streamPath' }, { status: 400 });
     }
 
+    const cacheKey = `${targetUrl}::${supportsRange}`;
+    const cached = trackCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < TRACK_TTL_MS) {
+      return NextResponse.json(cached.info);
+    }
+
     const info = await probeMediaTracks(targetUrl, !supportsRange);
+    trackCache.set(cacheKey, { at: Date.now(), info });
+    if (trackCache.size > 200) {
+      const first = trackCache.keys().next().value;
+      if (first !== undefined) trackCache.delete(first);
+    }
     return NextResponse.json(info);
   } catch (err) {
     return NextResponse.json(
