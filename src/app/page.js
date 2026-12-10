@@ -405,7 +405,6 @@ export default function OttPlayerPage() {
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
-          setIsBuffering(false);
           videoRef.current?.play().catch(() => {});
         });
 
@@ -2515,9 +2514,19 @@ export default function OttPlayerPage() {
             }}
             onSeeking={() => setIsBuffering(true)}
             onSeeked={(e) => {
-              setIsBuffering(false);
               const v = e.currentTarget;
               const nowPos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
+              if (
+                !useTransmux &&
+                pendingVisualTime !== null &&
+                Math.abs(nowPos - pendingVisualTime) > 12
+              ) {
+                setIsBuffering(true);
+                setTransmuxOffset(Math.floor(pendingVisualTime));
+                setUseTransmux(true);
+                return;
+              }
+              setIsBuffering(false);
               if (pendingVisualTime === null || Math.abs(nowPos - pendingVisualTime) < 3) {
                 clearVisualSeekTime();
               }
