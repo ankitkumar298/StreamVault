@@ -930,7 +930,7 @@ export default function OttPlayerPage() {
     setControlsVisible(true);
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     if (playing && !activeMenu) {
-      hideTimerRef.current = setTimeout(() => setControlsVisible(false), 3200);
+      hideTimerRef.current = setTimeout(() => setControlsVisible(false), 2800);
     }
   }, [playing, activeMenu]);
 
@@ -2160,8 +2160,10 @@ export default function OttPlayerPage() {
     <div
       ref={stageRef}
       className={`ott-stage ${isFullscreen ? 'is-fullscreen' : ''}`}
-      onMouseMove={wakeControls}
-      onPointerDown={wakeControls}
+      onMouseMove={() => {
+        if (Date.now() - lastTouchTimeRef.current < 600) return;
+        wakeControls();
+      }}
       onClick={() => {
         if (activeMenu) setActiveMenu(null);
       }}
@@ -2324,6 +2326,7 @@ export default function OttPlayerPage() {
       {/* Top Header */}
       <div
         className={`ott-top ${controlsVisible ? '' : 'ott-hidden'}`}
+        onPointerDown={wakeControls}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="ott-top-left">
@@ -2840,6 +2843,7 @@ export default function OttPlayerPage() {
       {/* Bottom Controls */}
       <div
         className={`ott-bottom ${controlsVisible ? '' : 'ott-hidden'}`}
+        onPointerDown={wakeControls}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="ott-pills-row">
