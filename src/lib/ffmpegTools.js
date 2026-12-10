@@ -77,6 +77,32 @@ function formatLang(code) {
   return LANG_NAMES[c] || c.toUpperCase();
 }
 
+function buildReadableTrackLabel(langName, rawTitle, fallback, channelTag = '') {
+  const title = (rawTitle || '').trim();
+  const hasKnownLang = Boolean(langName && langName !== 'Default');
+  let base = fallback;
+
+  if (hasKnownLang) {
+    if (!title || title.toLowerCase() === langName.toLowerCase()) {
+      base = langName;
+    } else if (title.toLowerCase().includes(langName.toLowerCase())) {
+      base = title;
+    } else {
+      const asciiOnly = title.replace(/[^\x20-\x7E]+/g, '').replace(/\s+/g, ' ').trim();
+      base = asciiOnly && !/^[\[\]()\s.-]+$/.test(asciiOnly)
+        ? `${langName} · ${asciiOnly}`
+        : langName;
+    }
+  } else if (title) {
+    base = title;
+  }
+
+  if (channelTag && !base.includes(channelTag)) {
+    return `${base} (${channelTag})`;
+  }
+  return base;
+}
+
 export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
   const { ffprobePath } = getFfmpegBinaries();
   const isCacheStream = forceNonSeekable || inputUrl.includes('cache=1');
@@ -125,11 +151,7 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
       };
     } else if (s.codec_type === 'audio') {
       const ch = s.channels === 6 ? '5.1' : s.channels === 8 ? '7.1' : s.channels === 2 ? 'Stereo' : s.channels ? `${s.channels}ch` : '';
-      const labelParts = [];
-      if (title) labelParts.push(title);
-      else if (langName) labelParts.push(langName);
-      else labelParts.push(`Audio ${audioIdx + 1}`);
-      if (ch && !labelParts[0].includes(ch)) labelParts.push(`(${ch})`);
+      const label = buildReadableTrackLabel(langName, title, `Audio ${audioIdx + 1}`, ch);
 
       audioTracks.push({
         index: audioIdx,
@@ -138,13 +160,13 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
         channels: s.channels || 2,
         language: langName || 'Audio',
         code: (langCode || `A${audioIdx + 1}`).toUpperCase(),
-        label: labelParts.join(' '),
+        label,
       });
       audioIdx++;
     } else if (s.codec_type === 'subtitle') {
       const codec = (s.codec_name || '').toLowerCase();
       const isTextBased = ['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text'].includes(codec);
-      const label = title || langName || `Subtitle ${subIdx + 1}`;
+      const label = buildReadableTrackLabel(langName, title, `Subtitle ${subIdx + 1}`);
       subtitleTracks.push({
         index: subIdx,
         streamIndex: s.index,

@@ -302,6 +302,8 @@ export default function OttPlayerPage() {
   const netRetryRef = useRef(0);
   const epFrameThumbsRef = useRef({});
   const pushedPlayerHistoryRef = useRef(false);
+  const epListRef = useRef(null);
+  const activeEpCardRef = useRef(null);
   const drawerElRef = useRef(null);
   const drawerDragRef = useRef({
     active: false,
@@ -1604,8 +1606,19 @@ export default function OttPlayerPage() {
         drawerElRef.current.classList.remove('dragging');
         drawerElRef.current.style.transform = '';
       }
+      return;
     }
-  }, [activeMenu]);
+    const listEl = epListRef.current;
+    const activeEl = activeEpCardRef.current;
+    if (!listEl || !activeEl) return;
+    const id = requestAnimationFrame(() => {
+      listEl.scrollTo({
+        top: Math.max(0, activeEl.offsetTop - listEl.offsetTop - 8),
+        behavior: 'smooth',
+      });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [activeMenu, activeIndex]);
 
   function handleDrawerPointerDown(e) {
     if (e.target.closest('button')) return;
@@ -4066,7 +4079,7 @@ export default function OttPlayerPage() {
               : '1 video'}
           </div>
 
-          <div className="ep-list">
+          <div className="ep-list" ref={epListRef}>
             {mediaInfo.kind === 'zip' ? (
               playableEntries.map((item) => {
                 const isActive = item.globalIndex === activeIndex;
@@ -4097,6 +4110,7 @@ export default function OttPlayerPage() {
                 return (
                   <button
                     key={item.name}
+                    ref={isActive ? activeEpCardRef : undefined}
                     type="button"
                     className={`ep-card ${isActive ? 'active' : ''}`}
                     onClick={() => {
