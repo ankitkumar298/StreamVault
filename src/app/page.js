@@ -1391,7 +1391,40 @@ export default function OttPlayerPage() {
         setActiveIndex(safeIdx);
       }
     } catch (err) {
-      setError(err.message || 'Unable to load link');
+      const msg = err?.message || 'Unable to load link';
+      const isExpired = /HTTP\s*(401|403|404|410)|expired/i.test(msg);
+      if (isExpired) {
+        setError('This link has expired. Please enter a new link.');
+        setUrlInput('');
+        setWatchHistory((prev) => {
+          const remaining = prev.filter((item) => item.url !== trimmed);
+          if (remaining.length === 0) {
+            localStorage.removeItem('streamvault_history');
+            clearAllThumbs();
+          } else {
+            localStorage.setItem('streamvault_history', JSON.stringify(remaining));
+            deleteThumbBlobs([trimmed]);
+          }
+          return remaining;
+        });
+        setHistoryThumbs((prev) => {
+          if (!prev[trimmed]) return prev;
+          const next = { ...prev };
+          URL.revokeObjectURL(next[trimmed]);
+          delete next[trimmed];
+          return next;
+        });
+        try {
+          const rawSess = sessionStorage.getItem('streamvault_active_session');
+          if (rawSess && JSON.parse(rawSess)?.url === trimmed) {
+            sessionStorage.removeItem('streamvault_active_session');
+          }
+        } catch {
+          // ignore
+        }
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }

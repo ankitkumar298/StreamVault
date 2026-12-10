@@ -131,6 +131,9 @@ export async function fetchRangeBuffer(url, start, end) {
       if (res.body) await res.body.cancel().catch(() => {});
       throw new Error('Remote server ignored byte-range request (returned HTTP 200 instead of 206).');
     }
+    if ([401, 403, 404, 410].includes(res.status)) {
+      throw new Error(`Link expired (HTTP ${res.status}). Please provide a new link.`);
+    }
     throw new Error(`Remote server returned HTTP ${res.status} for byte range ${start}-${end}`);
   }
 
@@ -198,6 +201,9 @@ export async function inspectRemoteUrl(rawUrl) {
     }
 
     if (!probeRes.ok && probeRes.status !== 206) {
+      if ([401, 403, 404, 410].includes(probeRes.status)) {
+        throw new Error(`Link expired (HTTP ${probeRes.status}). Please provide a new link.`);
+      }
       throw new Error(`Cannot access URL (HTTP ${probeRes.status})`);
     }
 
