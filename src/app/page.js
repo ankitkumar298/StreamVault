@@ -1245,7 +1245,7 @@ export default function OttPlayerPage() {
 
     const targetByte = Math.min(
       cacheStatus.totalBytes,
-      Math.floor((targetSec / totalDur) * cacheStatus.totalBytes) + 8 * 1024 * 1024
+      Math.floor((targetSec / totalDur) * cacheStatus.totalBytes) + 3 * 1024 * 1024
     );
     setIsBuffering(true);
     showToast(`Seeking to ${formatTime(targetSec)}...`);
@@ -1287,7 +1287,7 @@ export default function OttPlayerPage() {
     transmuxSeekTimerRef.current = setTimeout(() => {
       setTransmuxOffset(floored);
       setUseTransmux(true);
-    }, 260);
+    }, 420);
   }
 
   function lockVisualSeekTime(targetSec) {
@@ -1295,7 +1295,7 @@ export default function OttPlayerPage() {
     if (pendingVisualTimerRef.current) clearTimeout(pendingVisualTimerRef.current);
     pendingVisualTimerRef.current = setTimeout(() => {
       setPendingVisualTime(null);
-    }, 5000);
+    }, 20000);
   }
 
   function clearVisualSeekTime() {

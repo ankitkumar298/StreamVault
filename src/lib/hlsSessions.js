@@ -40,6 +40,7 @@ export async function startHlsSession({
   transcode = false,
   mode = 'auto',
   prevSessionId = '',
+  signal = null,
 }) {
   if (prevSessionId) {
     stopHlsSession(prevSessionId);
@@ -64,9 +65,9 @@ export async function startHlsSession({
     '-rw_timeout',
     '35000000',
     '-probesize',
-    '512k',
+    '1000000',
     '-analyzeduration',
-    '800000',
+    '1000000',
     '-readrate',
     mode === 'saver' ? '1.05' : '1.35',
     '-readrate_initial_burst',
@@ -118,7 +119,7 @@ export async function startHlsSession({
     '-f',
     'hls',
     '-hls_time',
-    '3',
+    '2',
     '-hls_list_size',
     '0',
     '-hls_flags',
@@ -166,7 +167,8 @@ export async function startHlsSession({
   const deadline = Date.now() + 35000;
 
   while (Date.now() < deadline) {
-    if (!sessions.has(sessionId)) {
+    if (signal?.aborted || !sessions.has(sessionId)) {
+      stopHlsSession(sessionId);
       throw new Error('HLS session cancelled');
     }
     if (fs.existsSync(playlistPath) && fs.existsSync(seg0Path)) {

@@ -30,6 +30,7 @@ export async function POST(request) {
       transcode,
       mode,
       prevSessionId,
+      signal: request.signal,
     });
 
     return NextResponse.json(result);
