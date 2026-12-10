@@ -422,6 +422,23 @@ export default function OttPlayerPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historySelectMode, setHistorySelectMode] = useState(false);
   const [selectedHistoryUrls, setSelectedHistoryUrls] = useState([]);
+  // Dashboard, Multi-Link Playlist, Watch Party, Cloud Sync, PWA
+  const [inputMode, setInputMode] = useState('single'); // 'single' | 'playlist'
+  const [playlistInput, setPlaylistInput] = useState('');
+  const [trendingItems, setTrendingItems] = useState([]);
+  const [dashSearch, setDashSearch] = useState('');
+  const [historyMetaMap, setHistoryMetaMap] = useState({});
+  const [watchlist, setWatchlist] = useState([]);
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncCode, setSyncCode] = useState('');
+  const [syncPin, setSyncPin] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
+  const [partyRoomId, setPartyRoomId] = useState('');
+  const [partyViewers, setPartyViewers] = useState(0);
+  const partySenderIdRef = useRef('');
+  const applyingRemotePartyRef = useRef(false);
   const [hoverSeek, setHoverSeek] = useState(null); // { pct, time }
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [volHudPct, setVolHudPct] = useState(null); // number | null for vertical HUD
@@ -538,6 +555,12 @@ export default function OttPlayerPage() {
     if (mediaInfo.kind === 'zip') {
       if (!activeEntry) return '';
       return buildZipEntryUrl(mediaInfo.url, activeEntry, false);
+    }
+    if (mediaInfo.kind === 'playlist') {
+      if (!activeEntry?.directUrl) return '';
+      return `/api/proxy?url=${encodeURIComponent(activeEntry.directUrl)}&name=${encodeURIComponent(
+        activeEntry.shortName || activeEntry.name || 'video.mp4'
+      )}`;
     }
     const cacheParam = useSeekCache ? '&cache=1' : '';
     return `/api/proxy?url=${encodeURIComponent(mediaInfo.url)}&name=${encodeURIComponent(
@@ -954,6 +977,8 @@ export default function OttPlayerPage() {
     if (autoLoadedQueryRef.current) return;
     autoLoadedQueryRef.current = true;
     const params = new URLSearchParams(window.location.search);
+    const sharedParty = (params.get('party') || '').trim();
+    if (sharedParty) setPartyRoomId(sharedParty);
     const sharedUrl = (params.get('url') || '').trim();
     if (sharedUrl && /^https?:\/\//i.test(sharedUrl)) {
       const sharedEp = Number(params.get('ep') || '0');
@@ -983,13 +1008,135 @@ export default function OttPlayerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Register PWA Service Worker, Install prompt, and local Watchlist/SyncCode
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!partySenderIdRef.current) {
+      partySenderIdRef.current = Math.random().toString(36).slice(2, 10);
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    const onBip = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBip);
+    try {
+      const wl = JSON.parse(localStorage.getItem('streamvault_watchlist') || '[]');
+      if (Array.isArray(wl)) setWatchlist(wl);
+      const sc = localStorage.getItem('streamvault_sync_code') || '';
+      if (sc) setSyncCode(sc);
+    } catch {
+      // ignore
+    }
+    return () => window.removeEventListener('beforeinstallprompt', onBip);
+  }, []);
+
+  // Load Trending Dashboard & enrich Continue Watching cards when on Launcher
+  useEffect(() => {
+    if (mediaInfo) return;
+    let cancelled = false;
+    if (trendingItems.length === 0) {
+      fetch('/api/series-meta?trending=1')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && Array.isArray(d?.items)) setTrendingItems(d.items);
+        })
+        .catch(() => {});
+    }
+    const toEnrich = watchHistory.slice(0, 6).filter((h) => !historyMetaMap[h.url]);
+    for (const item of toEnrich) {
+      const q = (item.title || '')
+        .replace(/S\d{1,2}E\d{1,3}.*/i, '')
+        .replace(/\b(1080p|720p|480p|4k|web-dl|x264|x265|hevc|hindi|eng)\b.*/i, '')
+        .trim();
+      if (q.length < 2) continue;
+      fetch(`/api/series-meta?q=${encodeURIComponent(q)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d?.matched) {
+            setHistoryMetaMap((prev) => ({ ...prev, [item.url]: d }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaInfo, watchHistory, trendingItems.length, historyMetaMap]);
+
+  // Watch Party SSE sync connection
+  const broadcastParty = useCallback(
+    (action, overrides = {}) => {
+      if (!partyRoomId || applyingRemotePartyRef.current) return;
+      const v = videoRef.current;
+      const pos = v
+        ? useTransmux
+          ? transmuxOffsetRef.current + v.currentTime
+          : v.currentTime
+        : 0;
+      fetch(`/api/party/${encodeURIComponent(partyRoomId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mediaUrl: mediaInfo?.url || '',
+          title: activeEntry?.meta?.title || mediaInfo?.filename || '',
+          epIndex: activeIndex,
+          playing: v ? !v.paused : false,
+          currentTime: pos,
+          senderId: partySenderIdRef.current,
+          action,
+          ...overrides,
+        }),
+      }).catch(() => {});
+    },
+    [partyRoomId, mediaInfo, activeEntry, activeIndex, useTransmux]
+  );
+
+  useEffect(() => {
+    if (!partyRoomId || typeof EventSource === 'undefined') return;
+    const es = new EventSource(`/api/party/${encodeURIComponent(partyRoomId)}`);
+    es.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        setPartyViewers(msg.viewers || 1);
+        if (!msg.senderId || msg.senderId === partySenderIdRef.current) return;
+        const v = videoRef.current;
+        if (!v) return;
+        applyingRemotePartyRef.current = true;
+        try {
+          if (typeof msg.currentTime === 'number') {
+            const cur = useTransmux ? transmuxOffsetRef.current + v.currentTime : v.currentTime;
+            if (Math.abs(cur - msg.currentTime) > 1.5) {
+              applySeekToTime(msg.currentTime, 'Party Sync');
+            }
+          }
+          if (msg.playing && v.paused) {
+            v.play().catch(() => {});
+          } else if (!msg.playing && !v.paused) {
+            v.pause();
+          }
+        } finally {
+          setTimeout(() => {
+            applyingRemotePartyRef.current = false;
+          }, 300);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    return () => es.close();
+  }, [partyRoomId, useTransmux]);
+
   // Generate QR code for StreamVault direct-play Share link
   useEffect(() => {
     if (activeMenu !== 'share' || !mediaInfo?.url) {
       return;
     }
     const sp = new URLSearchParams({ url: mediaInfo.url });
-    if (mediaInfo.kind === 'zip') sp.set('ep', String(activeIndex));
+    if (mediaInfo.kind === 'zip' || mediaInfo.kind === 'playlist') sp.set('ep', String(activeIndex));
+    if (partyRoomId) sp.set('party', partyRoomId);
     const sharePlayUrl = `${window.location.origin}/?${sp.toString()}`;
     let cancelled = false;
     QRCode.toDataURL(sharePlayUrl, {
@@ -1006,7 +1153,35 @@ export default function OttPlayerPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeMenu, mediaInfo, activeIndex]);
+  }, [activeMenu, mediaInfo, activeIndex, partyRoomId]);
+
+  // Media Session API (lock-screen & Bluetooth headphone controls)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !mediaInfo) {
+      return;
+    }
+    const title = activeEntry?.meta?.title || mediaInfo.filename || 'StreamVault';
+    const artworkSrc = seriesMeta?.poster || '';
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist: activeEntry?.meta?.code || 'StreamVault OTT Player',
+        album: seriesMeta?.showName || 'StreamVault',
+        ...(artworkSrc ? { artwork: [{ src: artworkSrc, sizes: '210x295', type: 'image/jpeg' }] } : {}),
+      });
+      navigator.mediaSession.setActionHandler('play', () => videoRef.current?.play().catch(() => {}));
+      navigator.mediaSession.setActionHandler('pause', () => videoRef.current?.pause());
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-10));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekBy(10));
+      navigator.mediaSession.setActionHandler('previoustrack', activeIndex > 0 ? goPrevEpisode : null);
+      navigator.mediaSession.setActionHandler(
+        'nexttrack',
+        activeIndex + 1 < playableEntries.length ? goNextEpisode : null
+      );
+    } catch {
+      // ignore if browser restricts mediaSession handlers
+    }
+  }, [mediaInfo, activeEntry, seriesMeta, activeIndex, playableEntries.length]);
 
   // Load Watch History from localStorage & migrate away any legacy base64 thumbs
   useEffect(() => {
@@ -1738,6 +1913,123 @@ export default function OttPlayerPage() {
   async function handleInspect(e) {
     e.preventDefault();
     await loadStreamFromUrl(urlInput, 0);
+  }
+
+  function handleLaunchPlaylist(e) {
+    e.preventDefault();
+    const lines = playlistInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => /^https?:\/\//i.test(l));
+    if (lines.length === 0) {
+      setError('Paste at least one valid http/https video link (one per line).');
+      return;
+    }
+    setError('');
+    const listEntries = lines.map((u, idx) => {
+      let name = `Video ${idx + 1}.mp4`;
+      try {
+        const seg = decodeURIComponent(new URL(u).pathname.split('/').filter(Boolean).pop() || '');
+        if (seg) name = seg;
+      } catch {
+        // ignore
+      }
+      return {
+        name,
+        shortName: name,
+        directUrl: u,
+        kind: 'video',
+        compressionMethod: 0,
+        compressedSize: 0,
+        uncompressedSize: 0,
+        localHeaderOffset: 0,
+      };
+    });
+    setMediaInfo({
+      kind: 'playlist',
+      url: lines[0],
+      filename: `Playlist (${lines.length} items)`,
+      size: 0,
+      supportsRange: true,
+    });
+    setEntries(listEntries);
+    setActiveIndex(0);
+    setUseSeekCache(false);
+    setControlsVisible(true);
+    setIsBuffering(true);
+  }
+
+  function toggleWatchlistItem(item) {
+    setWatchlist((prev) => {
+      const exists = prev.some((w) => w.url === item.url);
+      const next = exists ? prev.filter((w) => w.url !== item.url) : [item, ...prev].slice(0, 40);
+      try {
+        localStorage.setItem('streamvault_watchlist', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  async function handleCloudSync(action) {
+    setSyncBusy(true);
+    setSyncMsg('');
+    try {
+      let epProg = {};
+      try {
+        epProg = JSON.parse(localStorage.getItem('streamvault_ep_progress') || '{}');
+      } catch {
+        epProg = {};
+      }
+      const res = await fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          code: syncCode,
+          pin: syncPin,
+          payload:
+            action === 'push'
+              ? { watchHistory, epProgress, watchlist }
+              : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Sync failed');
+      if (data.code) {
+        setSyncCode(data.code);
+        try {
+          localStorage.setItem('streamvault_sync_code', data.code);
+        } catch {
+          // ignore
+        }
+      }
+      if (action === 'pull' && data.payload) {
+        const mergedHist = [...(data.payload.watchHistory || []), ...watchHistory].filter(
+          (v, idx, arr) => arr.findIndex((x) => x.url === v.url) === idx
+        ).slice(0, 30);
+        setWatchHistory(mergedHist);
+        localStorage.setItem('streamvault_history', JSON.stringify(mergedHist));
+        if (data.payload.epProgress) {
+          localStorage.setItem(
+            'streamvault_ep_progress',
+            JSON.stringify({ ...epProg, ...data.payload.epProgress })
+          );
+        }
+        if (Array.isArray(data.payload.watchlist)) {
+          setWatchlist(data.payload.watchlist);
+          localStorage.setItem('streamvault_watchlist', JSON.stringify(data.payload.watchlist));
+        }
+        setSyncMsg(`Synced & merged from ${data.code}!`);
+      } else {
+        setSyncMsg(`Saved to Cloud Code: ${data.code}`);
+      }
+    } catch (err) {
+      setSyncMsg(err?.message || 'Sync failed');
+    } finally {
+      setSyncBusy(false);
+    }
   }
 
   function togglePlay() {
@@ -2838,6 +3130,32 @@ export default function OttPlayerPage() {
         }}
       >
         <div className="launcher-top-right" onClick={(e) => e.stopPropagation()}>
+          {installPrompt && (
+            <button
+              type="button"
+              className="history-btn"
+              onClick={async () => {
+                try {
+                  await installPrompt.prompt();
+                  setInstallPrompt(null);
+                } catch {
+                  // ignore
+                }
+              }}
+            >
+              <span>Install App</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="history-btn"
+            onClick={() => {
+              setSyncMsg('');
+              setSyncModalOpen(true);
+            }}
+          >
+            <span>Sync Devices</span>
+          </button>
           <button
             type="button"
             className="history-btn"
@@ -3013,51 +3331,234 @@ export default function OttPlayerPage() {
             </div>
           </div>
 
-          <form className="launcher-form" onSubmit={handleInspect}>
-            <div className="launcher-input-wrap">
-              <input
-                className="launcher-input"
-                type="url"
-                placeholder="Paste direct link (.mp4, .mkv, .avi, .webm, .mov, .zip)..."
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                required
-              />
-              {urlInput && (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  className="launcher-clear-x"
-                  title="Clear"
-                  aria-label="Clear URL"
-                  onClick={() => {
-                    setUrlInput('');
-                    setError('');
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
+          <div className="launcher-tabs">
+            <button
+              type="button"
+              className={`launcher-tab ${inputMode === 'single' ? 'active' : ''}`}
+              onClick={() => setInputMode('single')}
+            >
+              Single Link
+            </button>
+            <button
+              type="button"
+              className={`launcher-tab ${inputMode === 'playlist' ? 'active' : ''}`}
+              onClick={() => setInputMode('playlist')}
+            >
+              Multi-Link Playlist
+            </button>
+          </div>
+
+          {inputMode === 'single' ? (
+            <form className="launcher-form" onSubmit={handleInspect}>
+              <div className="launcher-input-wrap">
+                <input
+                  className="launcher-input"
+                  type="url"
+                  placeholder="Paste direct link (.mp4, .mkv, .avi, .webm, .mov, .zip)..."
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  required
+                />
+                {urlInput && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    className="launcher-clear-x"
+                    title="Clear"
+                    aria-label="Clear URL"
+                    onClick={() => {
                       setUrlInput('');
                       setError('');
-                    }
-                  }}
-                >
-                  ✕
-                </span>
-              )}
-            </div>
-            <button className="launcher-btn" type="submit" disabled={loading}>
-              {loading ? 'Loading...' : 'Watch Now'}
-            </button>
-          </form>
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setUrlInput('');
+                        setError('');
+                      }
+                    }}
+                  >
+                    ✕
+                  </span>
+                )}
+              </div>
+              <button className="launcher-btn" type="submit" disabled={loading}>
+                {loading ? 'Loading...' : 'Watch Now'}
+              </button>
+            </form>
+          ) : (
+            <form className="launcher-form" onSubmit={handleLaunchPlaylist} style={{ flexDirection: 'column' }}>
+              <textarea
+                className="launcher-textarea"
+                placeholder="Paste multiple episode or movie URLs (one per line)..."
+                value={playlistInput}
+                onChange={(e) => setPlaylistInput(e.target.value)}
+              />
+              <button className="launcher-btn" type="submit">
+                Watch Playlist
+              </button>
+            </form>
+          )}
 
           {error && <div className="launcher-error">{error}</div>}
 
           <div className="launcher-tips">
-            • Stream direct video links and .zip series archives instantly without downloading.<br />
+            • Stream direct video links, multi-link playlists, and .zip series archives instantly.<br />
             • Smart Seek Cache activates automatically if the source server does not support seeking.
           </div>
         </div>
+
+        {(watchHistory.length > 0 || trendingItems.length > 0) && (
+          <div className="dash-section">
+            <div className="dash-header">
+              <span className="dash-title">
+                {watchHistory.length > 0 ? 'Continue Watching & Trending' : 'Trending Shows'}
+              </span>
+              <input
+                className="dash-search"
+                type="search"
+                placeholder="Search dashboard..."
+                value={dashSearch}
+                onChange={(e) => setDashSearch(e.target.value)}
+              />
+            </div>
+
+            <div className="dash-grid">
+              {watchHistory
+                .filter((h) => !dashSearch || h.title.toLowerCase().includes(dashSearch.toLowerCase()))
+                .slice(0, 4)
+                .map((item) => {
+                  const meta = historyMetaMap[item.url];
+                  const thumb = meta?.backdrop || meta?.poster || historyThumbs[item.url] || '';
+                  const pct =
+                    item.duration > 0 && item.lastTime > 0
+                      ? Math.min(100, Math.round((item.lastTime / item.duration) * 100))
+                      : 0;
+                  const saved = watchlist.some((w) => w.url === item.url);
+                  return (
+                    <div
+                      key={item.url}
+                      className="dash-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') loadStreamFromUrl(item.url, item.episodeIndex || 0, item.lastTime || 0);
+                      }}
+                    >
+                      <div className="dash-card-media">
+                        {thumb ? <img src={thumb} alt={item.title} /> : <IconPlay size={22} />}
+                        {meta?.rating && <span className="dash-card-rating">★ {meta.rating}</span>}
+                        {pct > 0 && (
+                          <div className="history-progress-track">
+                            <div className="history-progress-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        )}
+                      </div>
+                      <div className="dash-card-body">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <div className="dash-card-title">{meta?.showName || item.title}</div>
+                          <button
+                            type="button"
+                            className="history-hdr-btn"
+                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleWatchlistItem(item);
+                            }}
+                          >
+                            {saved ? '★' : '☆'}
+                          </button>
+                        </div>
+                        <div className="dash-card-sub">
+                          {item.episodeLabel ? `${item.episodeLabel} · ` : ''}
+                          {meta?.overview || `${item.kind === 'zip' ? 'ZIP Series' : 'Video'} · ${formatRelativeTime(item.updatedAt)}`}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+              {trendingItems
+                .filter((t) => !dashSearch || t.title.toLowerCase().includes(dashSearch.toLowerCase()))
+                .slice(0, 4)
+                .map((t) => (
+                  <div
+                    key={t.id}
+                    className="dash-card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => showToast(`Paste a direct link for "${t.title}" above to stream`)}
+                  >
+                    <div className="dash-card-media">
+                      {t.backdrop || t.poster ? (
+                        <img src={t.backdrop || t.poster} alt={t.title} />
+                      ) : (
+                        <IconPlay size={22} />
+                      )}
+                      {t.rating && <span className="dash-card-rating">★ {t.rating}</span>}
+                    </div>
+                    <div className="dash-card-body">
+                      <div className="dash-card-title">{t.title} {t.year ? `(${t.year})` : ''}</div>
+                      <div className="dash-card-sub">{t.overview || 'Trending on StreamVault'}</div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {syncModalOpen && (
+          <div className="ott-modal-backdrop" onClick={() => setSyncModalOpen(false)}>
+            <div className="ott-dl-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="pop-header">
+                <span>CLOUD WATCHLIST &amp; DEVICE SYNC</span>
+                <button type="button" className="pop-close" onClick={() => setSyncModalOpen(false)}>
+                  <IconClose />
+                </button>
+              </div>
+              <div className="dl-body">
+                <span className="share-field-label">Sync Code (leave blank on Push to generate)</span>
+                <input
+                  className="launcher-input"
+                  style={{ marginBottom: 10 }}
+                  placeholder="e.g. SV-4K9M"
+                  value={syncCode}
+                  onChange={(e) => setSyncCode(e.target.value.toUpperCase())}
+                />
+                <span className="share-field-label">Optional PIN</span>
+                <input
+                  className="launcher-input"
+                  type="password"
+                  placeholder="Optional 4-digit PIN"
+                  value={syncPin}
+                  onChange={(e) => setSyncPin(e.target.value)}
+                />
+                {syncMsg && (
+                  <div style={{ marginTop: 10, fontSize: 12, color: '#ff9000' }}>{syncMsg}</div>
+                )}
+              </div>
+              <div className="dl-footer">
+                <button
+                  type="button"
+                  className="dl-btn-cancel"
+                  disabled={syncBusy}
+                  onClick={() => handleCloudSync('pull')}
+                >
+                  Pull from Cloud
+                </button>
+                <button
+                  type="button"
+                  className="dl-btn-primary"
+                  disabled={syncBusy}
+                  onClick={() => handleCloudSync('push')}
+                >
+                  {syncBusy ? 'Syncing...' : 'Push to Cloud'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
     );
   }
@@ -3161,10 +3662,14 @@ export default function OttPlayerPage() {
             autoPlay
             playsInline
             onLoadStart={() => setIsBuffering(true)}
-            onPlay={() => setPlaying(true)}
+            onPlay={() => {
+              setPlaying(true);
+              broadcastParty('play');
+            }}
             onPause={() => {
               setPlaying(false);
               persistProgressAndThumb(false);
+              broadcastParty('pause');
             }}
             onWaiting={() => {
               setIsBuffering(true);
@@ -3372,6 +3877,12 @@ export default function OttPlayerPage() {
         </div>
 
         <div className="ott-top-right">
+          {partyRoomId && (
+            <div className="party-pill" title="Watch Party active">
+              <span className="party-dot" />
+              <span>Party · {partyViewers || 1}</span>
+            </div>
+          )}
           <button
             type="button"
             className="circle-btn"
@@ -3652,7 +4163,8 @@ export default function OttPlayerPage() {
       {/* CENTERED SHARE & QR MODAL */}
       {activeMenu === 'share' && (() => {
         const sp = new URLSearchParams({ url: mediaInfo.url });
-        if (mediaInfo.kind === 'zip') sp.set('ep', String(activeIndex));
+        if (mediaInfo.kind === 'zip' || mediaInfo.kind === 'playlist') sp.set('ep', String(activeIndex));
+        if (partyRoomId) sp.set('party', partyRoomId);
         const sharePlayUrl =
           typeof window !== 'undefined' ? `${window.location.origin}/?${sp.toString()}` : '';
 
@@ -3735,6 +4247,23 @@ export default function OttPlayerPage() {
               </div>
 
               <div className="dl-footer">
+                <button
+                  type="button"
+                  className="dl-btn-cancel"
+                  onClick={() => {
+                    if (partyRoomId) {
+                      setPartyRoomId('');
+                      setPartyViewers(0);
+                      showToast('Left Watch Party');
+                    } else {
+                      const id = `party-${Math.random().toString(36).slice(2, 8)}`;
+                      setPartyRoomId(id);
+                      showToast('Watch Party started! Share the link or QR');
+                    }
+                  }}
+                >
+                  {partyRoomId ? 'Leave Party' : 'Start Watch Party'}
+                </button>
                 <button
                   type="button"
                   className="dl-btn-cancel"
@@ -3868,7 +4397,7 @@ export default function OttPlayerPage() {
           <button
             type="button"
             className="pill-btn"
-            disabled={mediaInfo.kind !== 'zip' || activeIndex <= 0}
+            disabled={(mediaInfo.kind !== 'zip' && mediaInfo.kind !== 'playlist') || activeIndex <= 0}
             onClick={goPrevEpisode}
           >
             <IconPrev /> Prev
@@ -3887,7 +4416,7 @@ export default function OttPlayerPage() {
               type="button"
               className="pill-btn"
               disabled={
-                mediaInfo.kind !== 'zip' || activeIndex + 1 >= playableEntries.length
+                (mediaInfo.kind !== 'zip' && mediaInfo.kind !== 'playlist') || activeIndex + 1 >= playableEntries.length
               }
               onClick={goNextEpisode}
             >
@@ -4672,7 +5201,7 @@ export default function OttPlayerPage() {
           </div>
 
           <div className="ep-list" ref={epListRef}>
-            {mediaInfo.kind === 'zip' ? (
+            {mediaInfo.kind === 'zip' || mediaInfo.kind === 'playlist' ? (
               playableEntries.map((item) => {
                 const isActive = item.globalIndex === activeIndex;
                 const tvEp = seriesMeta.map[`${item.meta.seasonNum}:${item.meta.epNumber}`];
