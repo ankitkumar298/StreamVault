@@ -568,19 +568,31 @@ export default function OttPlayerPage() {
             'VP6F', 'CINEPAK', 'SVQ3', 'MJPEG',
           ]);
           const isHevc = vCodec === 'HEVC' || vCodec === 'H265';
+          const is10Bit = vPixFmt.includes('10') || vProfile.includes('10');
           const browserSupportsHevc = Boolean(
-            v?.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-              v?.canPlayType?.('video/mp4; codecs="hev1.1.6.L93.B0"')
+            is10Bit
+              ? v?.canPlayType?.('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
+                  v?.canPlayType?.('video/mp4; codecs="hev1.2.4.L120.B0"')
+              : v?.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+                  v?.canPlayType?.('video/mp4; codecs="hev1.1.6.L93.B0"')
+          );
+          const isAv1 = vCodec === 'AV1' || vCodec === 'AV01';
+          const browserSupportsAv1 = Boolean(
+            is10Bit
+              ? v?.canPlayType?.('video/mp4; codecs="av01.0.08M.10"') ||
+                  v?.canPlayType?.('video/webm; codecs="av01.0.08M.10"')
+              : v?.canPlayType?.('video/mp4; codecs="av01.0.08M.08"') ||
+                  v?.canPlayType?.('video/webm; codecs="av01.0.08M.08"')
           );
           const is10BitH264 =
-            (vCodec === 'H264' || vCodec === 'AVC1') &&
-            (vPixFmt.includes('10') || vProfile.includes('high 10'));
+            (vCodec === 'H264' || vCodec === 'AVC1') && is10Bit;
           const isWebVideoInTs =
-            needsAudioTransmux && ['VP8', 'VP9', 'AV1'].includes(vCodec);
+            needsAudioTransmux && ['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec);
 
           const needsVideoTranscode =
             legacyVideoCodecs.has(vCodec) ||
             (isHevc && !browserSupportsHevc) ||
+            (isAv1 && !browserSupportsAv1) ||
             is10BitH264 ||
             isWebVideoInTs;
 
@@ -2197,10 +2209,11 @@ export default function OttPlayerPage() {
     setIsBuffering(true);
     setSelectedAudioIdx(track.index);
     const trackCodec = (track.codec || '').toUpperCase();
+    const vCodec = (probedInfo?.video?.codec || '').toUpperCase();
     const needsAudioTransmux =
       track.index !== 0 ||
       useSeekCache ||
-      ['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(trackCodec);
+      ['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP', 'WMAV2', 'WMAPRO'].includes(trackCodec);
     if (!needsAudioTransmux) {
       pendingRestoreTimeRef.current = currentPos;
       setTransmuxOffset(0);
@@ -2208,6 +2221,9 @@ export default function OttPlayerPage() {
     } else {
       pendingRestoreTimeRef.current = 0;
       setTransmuxOffset(currentPos);
+      if (['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec)) {
+        setForceTranscode(true);
+      }
       setUseTransmux(true);
     }
     showLiveBadge('AUD', track.code || track.label);
@@ -2908,10 +2924,17 @@ export default function OttPlayerPage() {
                 return;
               }
               if ((errCode === 3 || errCode === 4) && !useTransmux && !forceTranscode) {
+                const vCodec = (probedInfo?.video?.codec || '').toUpperCase();
                 setIsBuffering(true);
                 setTransmuxOffset(Math.floor(v?.currentTime || 0));
-                setUseTransmux(true);
-                showToast('Optimizing stream container...');
+                if (['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec)) {
+                  setForceTranscode(true);
+                  setUseTransmux(true);
+                  showToast('Converting video codec (Live H.264)...');
+                } else {
+                  setUseTransmux(true);
+                  showToast('Optimizing stream container...');
+                }
                 return;
               }
               if (!forceTranscode && (errCode === 3 || errCode === 4)) {
