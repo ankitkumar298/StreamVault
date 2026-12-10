@@ -3306,7 +3306,7 @@ export default function OttPlayerPage() {
                   setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')
                 }
               >
-                <IconChevronUp /> EPISODES
+                <IconEpisodes size={15} /> EPISODES
               </button>
             )}
             <button

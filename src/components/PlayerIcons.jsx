@@ -84,9 +84,13 @@ export function IconNext({ size = 14 }) {
 
 export function IconEpisodes({ size = 18 }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="4" width="18" height="12" rx="2" />
-      <path d="M7 20h10" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+      <rect x="3" y="4" width="7.5" height="6.5" rx="1.6" />
+      <rect x="13" y="5.2" width="8" height="1.7" rx="0.85" />
+      <rect x="13" y="8.2" width="5.5" height="1.7" rx="0.85" />
+      <rect x="3" y="13.5" width="7.5" height="6.5" rx="1.6" />
+      <rect x="13" y="14.7" width="8" height="1.7" rx="0.85" />
+      <rect x="13" y="17.7" width="5.5" height="1.7" rx="0.85" />
     </svg>
   );
 }
