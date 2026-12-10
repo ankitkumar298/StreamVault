@@ -245,6 +245,8 @@ export default function OttPlayerPage() {
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [volHudPct, setVolHudPct] = useState(null); // number | null for vertical HUD
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [forceLandscape, setForceLandscape] = useState(false);
+  const forceLandscapeRef = useRef(false);
   const [bufferMode, setBufferMode] = useState('auto'); // 'auto' (~2m smooth) | 'saver' (~45s data saver)
   const [pendingVisualTime, setPendingVisualTime] = useState(null);
   const [downloadChoice, setDownloadChoice] = useState('current'); // 'current' | 'zip' | 'ep:<index>'
@@ -1229,11 +1231,32 @@ export default function OttPlayerPage() {
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const fs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsFullscreen(fs);
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
   }, []);
+
+  useEffect(() => {
+    const updateOrientation = () => {
+      const shouldRotate =
+        isFullscreen && typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
+      forceLandscapeRef.current = shouldRotate;
+      setForceLandscape(shouldRotate);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, [isFullscreen]);
 
   function triggerSeekOverlay(targetTime, deltaLabel) {
     setSeekOverlay({ time: targetTime, deltaLabel });
@@ -1905,12 +1928,14 @@ export default function OttPlayerPage() {
     togglePlay();
   }
 
-  function computeSeekFromPointer(clientX) {
+  function computeSeekFromPointer(clientX, clientY) {
     const bar = seekBarRef.current;
     const totalDur = getEffectiveDuration();
     if (!bar || !totalDur) return null;
     const rect = bar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ratio = forceLandscapeRef.current
+      ? Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+      : Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     return { pct: ratio * 100, time: ratio * totalDur };
   }
 
@@ -1962,7 +1987,7 @@ export default function OttPlayerPage() {
   function handleSeekPointerDown(e) {
     e.preventDefault();
     wakeControls();
-    const res = computeSeekFromPointer(e.clientX);
+    const res = computeSeekFromPointer(e.clientX, e.clientY);
     if (!res) return;
     isScrubbingRef.current = true;
     setIsScrubbing(true);
@@ -1971,7 +1996,7 @@ export default function OttPlayerPage() {
   }
 
   function handleSeekPointerMove(e) {
-    const res = computeSeekFromPointer(e.clientX);
+    const res = computeSeekFromPointer(e.clientX, e.clientY);
     if (!res) return;
     setHoverSeek(res);
   }
@@ -1980,7 +2005,7 @@ export default function OttPlayerPage() {
     if (!isScrubbingRef.current) return;
     isScrubbingRef.current = false;
     setIsScrubbing(false);
-    const res = computeSeekFromPointer(e.clientX);
+    const res = computeSeekFromPointer(e.clientX, e.clientY);
     if (res) {
       const v = videoRef.current;
       const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
@@ -2038,35 +2063,47 @@ export default function OttPlayerPage() {
 
   function toggleFullscreen() {
     const el = stageRef.current;
-    const vid = videoRef.current;
     if (!el) return;
-    if (document.fullscreenElement || document.webkitFullscreenElement) {
+    const lockLandscape = () => {
+      try {
+        window.screen?.orientation
+          ?.lock?.('landscape')
+          .catch(() => window.screen?.orientation?.lock?.('landscape-primary').catch(() => {}));
+      } catch {
+        // ignore
+      }
+    };
+    if (isFullscreen || document.fullscreenElement || document.webkitFullscreenElement) {
       try {
         window.screen?.orientation?.unlock?.();
       } catch {
         // ignore
       }
-      if (document.exitFullscreen) {
+      if (document.fullscreenElement && document.exitFullscreen) {
         document.exitFullscreen().catch(() => {});
-      } else if (document.webkitExitFullscreen) {
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
         document.webkitExitFullscreen();
       }
+      setIsFullscreen(false);
     } else if (el.requestFullscreen) {
       el.requestFullscreen()
         .then(() => {
-          try {
-            window.screen?.orientation?.lock?.('landscape').catch(() => {});
-          } catch {
-            // ignore
-          }
+          setIsFullscreen(true);
+          lockLandscape();
         })
         .catch(() => {
-          vid?.webkitEnterFullscreen?.();
+          setIsFullscreen(true);
+          lockLandscape();
         });
     } else if (el.webkitRequestFullscreen) {
       el.webkitRequestFullscreen();
-    } else if (vid?.webkitEnterFullscreen) {
-      vid.webkitEnterFullscreen();
+      setIsFullscreen(true);
+      lockLandscape();
+    } else {
+      // Fallback for iOS Safari / browsers where div.requestFullscreen is unsupported:
+      // CSS .is-fullscreen.force-landscape renders full-viewport landscape cleanly
+      setIsFullscreen(true);
+      lockLandscape();
     }
   }
 
@@ -2648,7 +2685,7 @@ export default function OttPlayerPage() {
   return (
     <div
       ref={stageRef}
-      className={`ott-stage ${isFullscreen ? 'is-fullscreen' : ''}`}
+      className={`ott-stage ${isFullscreen ? 'is-fullscreen' : ''} ${forceLandscape ? 'force-landscape' : ''}`}
       onMouseMove={() => {
         if (Date.now() - lastTouchTimeRef.current < 600) return;
         wakeControls();
