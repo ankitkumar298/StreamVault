@@ -164,12 +164,17 @@ export async function inspectRemoteUrl(rawUrl) {
     // Fallback to 1-byte GET
   }
 
-  const needsProbe =
-    size === null ||
-    acceptRanges !== 'bytes' ||
-    (!contentType.startsWith('video/') &&
-      !contentType.startsWith('audio/') &&
-      !contentType.includes('zip'));
+  const headExt = getExtension(filename);
+  const headKindKnown =
+    headExt === '.zip' ||
+    headExt === '.m3u8' ||
+    ['video', 'audio'].includes(classifyFile(filename)) ||
+    contentType.startsWith('video/') ||
+    contentType.startsWith('audio/') ||
+    contentType.includes('zip') ||
+    contentType.includes('mpegurl');
+
+  const needsProbe = size === null || acceptRanges !== 'bytes' || !headKindKnown;
 
   if (needsProbe) {
     const controller = new AbortController();
@@ -335,7 +340,11 @@ export async function parseRemoteZip(url, fileSize) {
     const locPos = eocdOffset - 20;
     if (locPos >= 0 && tailBuf.readUInt32LE(locPos) === 0x07064b50) {
       const zip64EocdOffset = Number(tailBuf.readBigUInt64LE(locPos + 8));
-      const z64Buf = await fetchRangeBuffer(url, zip64EocdOffset, zip64EocdOffset + 55);
+      const z64InTail =
+        zip64EocdOffset >= tailStart && zip64EocdOffset + 56 <= fileSize;
+      const z64Buf = z64InTail
+        ? tailBuf.subarray(zip64EocdOffset - tailStart, zip64EocdOffset - tailStart + 56)
+        : await fetchRangeBuffer(url, zip64EocdOffset, zip64EocdOffset + 55);
       if (z64Buf.readUInt32LE(0) === 0x06064b50) {
         totalEntries = Number(z64Buf.readBigUInt64LE(32));
         cdSize = Number(z64Buf.readBigUInt64LE(40));
@@ -348,7 +357,10 @@ export async function parseRemoteZip(url, fileSize) {
     throw new Error('ZIP Central Directory is missing or too large');
   }
 
-  const cdBuf = await fetchRangeBuffer(url, cdOffset, cdOffset + cdSize - 1);
+  const cdInTail = cdOffset >= tailStart && cdOffset + cdSize <= fileSize;
+  const cdBuf = cdInTail
+    ? tailBuf.subarray(cdOffset - tailStart, cdOffset - tailStart + cdSize)
+    : await fetchRangeBuffer(url, cdOffset, cdOffset + cdSize - 1);
   const entries = [];
   let ptr = 0;
 
