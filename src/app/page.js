@@ -1141,6 +1141,7 @@ export default function OttPlayerPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: trimmed }),
+        signal: AbortSignal.timeout(45000),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to inspect URL');
@@ -2660,6 +2661,13 @@ export default function OttPlayerPage() {
                     </div>
                     <div className="share-qr-hint">
                       Scan with your phone camera to open in Chrome and play directly on StreamVault
+                      {typeof window !== 'undefined' &&
+                        (window.location.hostname === 'localhost' ||
+                          window.location.hostname === '127.0.0.1') && (
+                          <div style={{ color: '#ff9000', marginTop: 4 }}>
+                            Note: QR uses localhost — open via your Render URL or LAN IP to scan from mobile.
+                          </div>
+                        )}
                     </div>
                   </div>
                 )}

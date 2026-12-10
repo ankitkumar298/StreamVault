@@ -92,15 +92,24 @@ function extractFilenameFromHeaders(headers, fallbackUrl) {
   return 'media-file';
 }
 
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 export async function fetchRangeBuffer(url, start, end) {
-  const res = await fetch(url, {
-    headers: {
-      Range: `bytes=${start}-${end}`,
-      'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(15000),
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: {
+        Range: `bytes=${start}-${end}`,
+        'User-Agent': BROWSER_UA,
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch (err) {
+    const reason = err?.cause?.code || err?.message || 'Network timeout';
+    throw new Error(`Range request failed (${reason})`);
+  }
 
   if (res.status !== 206) {
     if (res.status === 200) {
@@ -127,8 +136,8 @@ export async function inspectRemoteUrl(rawUrl) {
     const headRes = await fetch(url, {
       method: 'HEAD',
       redirect: 'follow',
-      signal: AbortSignal.timeout(10000),
-      headers: { 'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0' },
+      signal: AbortSignal.timeout(12000),
+      headers: { 'User-Agent': BROWSER_UA },
     });
     if (headRes.ok) {
       const len = headRes.headers.get('content-length');
@@ -150,7 +159,7 @@ export async function inspectRemoteUrl(rawUrl) {
 
   if (needsProbe) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
     let probeRes;
     try {
       probeRes = await fetch(url, {
@@ -159,9 +168,12 @@ export async function inspectRemoteUrl(rawUrl) {
         signal: controller.signal,
         headers: {
           Range: 'bytes=0-15',
-          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+          'User-Agent': BROWSER_UA,
         },
       });
+    } catch (err) {
+      const reason = err?.cause?.code || err?.message || 'Network timeout';
+      throw new Error(`Unable to reach media URL (${reason})`);
     } finally {
       clearTimeout(timeoutId);
     }
