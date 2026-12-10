@@ -285,6 +285,7 @@ export default function OttPlayerPage() {
   const autoSwitchedSaverRef = useRef(false);
   const stallTimesRef = useRef([]);
   const lastUserSeekAtRef = useRef(0);
+  const lastIntendedSeekRef = useRef({ time: 0, at: 0 });
   const pendingVisualTimerRef = useRef(null);
   const touchSeekTimerRef = useRef(null);
   const touchSeekRef = useRef(null);
@@ -514,12 +515,19 @@ export default function OttPlayerPage() {
           const firstAudioCodec = (data.audioTracks?.[0]?.codec || '').toUpperCase();
           if (['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(firstAudioCodec)) {
             const v = videoRef.current;
-            const pos =
-              pendingRestoreTimeRef.current > 0
-                ? Math.floor(pendingRestoreTimeRef.current)
-                : v
-                ? Math.floor(v.currentTime || 0)
+            const recentSeek =
+              Date.now() - lastIntendedSeekRef.current.at < 25000
+                ? lastIntendedSeekRef.current.time
                 : 0;
+            const pos = Math.floor(
+              pendingRestoreTimeRef.current > 0
+                ? pendingRestoreTimeRef.current
+                : recentSeek > 0
+                ? recentSeek
+                : v
+                ? v.currentTime || 0
+                : 0
+            );
             pendingRestoreTimeRef.current = 0;
             setTransmuxOffset(pos);
             setUseTransmux(true);
@@ -1221,6 +1229,7 @@ export default function OttPlayerPage() {
     stallTimesRef.current = [];
     netRetryRef.current = 0;
     subStartSecRef.current = 0;
+    lastIntendedSeekRef.current = { time: 0, at: 0 };
     sessionBrightThumbRef.current = false;
     knownDurationRef.current = 0;
     pendingRestoreTimeRef.current = resumeTime > 2 ? resumeTime : 0;
@@ -1401,6 +1410,7 @@ export default function OttPlayerPage() {
     const next = Math.max(0, basePos + seconds);
     const target = totalDur > 0 ? Math.min(totalDur, next) : next;
     virtualSeekBaseRef.current = target;
+    lastIntendedSeekRef.current = { time: target, at: Date.now() };
     lockVisualSeekTime(target);
 
     // 1) If target is already in browser's RAM buffer, seek instantly in 0ms!
@@ -1420,6 +1430,8 @@ export default function OttPlayerPage() {
       }
     } else if (useTransmux) {
       scheduleTransmuxSeek(target);
+    } else if (v.readyState < 1) {
+      pendingRestoreTimeRef.current = target;
     } else {
       v.currentTime = target;
     }
@@ -1690,6 +1702,7 @@ export default function OttPlayerPage() {
     if (!v) return;
     const totalDur = duration || probedInfo?.duration || 0;
     const localTarget = useTransmux ? target - transmuxOffset : target;
+    lastIntendedSeekRef.current = { time: target, at: Date.now() };
     lockVisualSeekTime(target);
 
     if (localTarget >= 0 && isTimeInVideoBuffer(v, localTarget)) {
@@ -1712,6 +1725,8 @@ export default function OttPlayerPage() {
         setIsBuffering(true);
         setTransmuxOffset(floored);
       }
+    } else if (v.readyState < 1) {
+      pendingRestoreTimeRef.current = target;
     } else {
       v.currentTime = target;
     }
@@ -2008,6 +2023,7 @@ export default function OttPlayerPage() {
     subStartSecRef.current = 0;
     netRetryRef.current = 0;
     stallTimesRef.current = [];
+    lastIntendedSeekRef.current = { time: 0, at: 0 };
     setIsBuffering(true);
     setCurrentTime(0);
     setDuration(0);
@@ -2457,9 +2473,11 @@ export default function OttPlayerPage() {
             onSeeking={() => setIsBuffering(true)}
             onSeeked={(e) => {
               setIsBuffering(false);
-              clearVisualSeekTime();
               const v = e.currentTarget;
               const nowPos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
+              if (pendingVisualTime === null || Math.abs(nowPos - pendingVisualTime) < 3) {
+                clearVisualSeekTime();
+              }
               if (
                 subtitleEnabled &&
                 activeSubTrack?.url?.startsWith('/api/extract-sub') &&
