@@ -2159,7 +2159,7 @@ export default function OttPlayerPage() {
   return (
     <div
       ref={stageRef}
-      className="ott-stage"
+      className={`ott-stage ${isFullscreen ? 'is-fullscreen' : ''}`}
       onMouseMove={wakeControls}
       onPointerDown={wakeControls}
       onClick={() => {
@@ -2936,7 +2936,7 @@ export default function OttPlayerPage() {
 
             <button
               type="button"
-              className="ctrl-btn"
+              className="ctrl-btn ctrl-hide-portrait"
               title="Back 10s"
               onClick={() => {
                 setSeekBtnKick((k) => ({ ...k, back: k.back + 1 }));
@@ -2952,7 +2952,7 @@ export default function OttPlayerPage() {
             </button>
             <button
               type="button"
-              className="ctrl-btn"
+              className="ctrl-btn ctrl-hide-portrait"
               title="Forward 10s"
               onClick={() => {
                 setSeekBtnKick((k) => ({ ...k, fwd: k.fwd + 1 }));
@@ -2971,7 +2971,7 @@ export default function OttPlayerPage() {
           <div className="ott-ctrl-right">
             <button
               type="button"
-              className="ctrl-btn"
+              className="ctrl-btn ctrl-hide-portrait"
               title="Picture-in-Picture"
               onClick={togglePiP}
             >
@@ -2979,7 +2979,7 @@ export default function OttPlayerPage() {
             </button>
             <button
               type="button"
-              className="ctrl-btn"
+              className="ctrl-btn ctrl-hide-portrait"
               title="Screen & Aspect Ratio"
               onClick={() => setActiveMenu(activeMenu === 'screen' ? null : 'screen')}
             >
@@ -3014,7 +3014,8 @@ export default function OttPlayerPage() {
               className="ctrl-btn amber"
               onClick={() => setActiveMenu(activeMenu === 'audio' ? null : 'audio')}
             >
-              <IconAudio /> {activeAudioLabel}
+              <IconAudio />{' '}
+              <span className="ctrl-label-hide-portrait">{activeAudioLabel}</span>
             </button>
             <button
               type="button"
@@ -3024,11 +3025,13 @@ export default function OttPlayerPage() {
               }
             >
               <IconCC />{' '}
-              {activeSubTrack && subtitleEnabled ? activeSubTrack.code || 'ON' : 'OFF'}
+              <span className="ctrl-label-hide-portrait">
+                {activeSubTrack && subtitleEnabled ? activeSubTrack.code || 'ON' : 'OFF'}
+              </span>
             </button>
             <button
               type="button"
-              className="ctrl-btn"
+              className="ctrl-btn ctrl-hide-portrait"
               onClick={() => setActiveMenu(activeMenu === 'quality' ? null : 'quality')}
             >
               <IconDoubleChevronUp /> {bufferMode === 'saver' ? 'Data Saver' : 'Auto'} · {realResolution}

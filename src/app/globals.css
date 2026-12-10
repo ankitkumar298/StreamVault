@@ -2200,3 +2200,22 @@ body {
     bottom: 86px;
   }
 }
+
+/* Mobile Portrait (not fullscreen): single clean row with icon-only Audio/CC */
+@media (max-width: 640px) and (orientation: portrait) {
+  .ott-stage:not(.is-fullscreen) .ctrl-hide-portrait,
+  .ott-stage:not(.is-fullscreen) .ctrl-label-hide-portrait {
+    display: none;
+  }
+
+  .ott-stage:not(.is-fullscreen) .ott-controls {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .ott-stage:not(.is-fullscreen) .ott-ctrl-left,
+  .ott-stage:not(.is-fullscreen) .ott-ctrl-right {
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+}
