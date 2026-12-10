@@ -480,7 +480,13 @@ export default function OttPlayerPage() {
           const firstAudioCodec = (data.audioTracks?.[0]?.codec || '').toUpperCase();
           if (['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP'].includes(firstAudioCodec)) {
             const v = videoRef.current;
-            const pos = v ? Math.floor(v.currentTime || 0) : 0;
+            const pos =
+              pendingRestoreTimeRef.current > 0
+                ? Math.floor(pendingRestoreTimeRef.current)
+                : v
+                ? Math.floor(v.currentTime || 0)
+                : 0;
+            pendingRestoreTimeRef.current = 0;
             setTransmuxOffset(pos);
             setUseTransmux(true);
           }
@@ -563,7 +569,20 @@ export default function OttPlayerPage() {
 
     (async () => {
       try {
-        const res = await fetch(activeSubTrack.url, { signal: controller.signal });
+        let fetchUrl = activeSubTrack.url;
+        if (fetchUrl.startsWith('/api/extract-sub') && !fetchUrl.includes('&start=')) {
+          const v = videoRef.current;
+          const livePos =
+            pendingRestoreTimeRef.current > 0
+              ? pendingRestoreTimeRef.current
+              : transmuxOffset > 0
+              ? transmuxOffset + (v?.currentTime || 0)
+              : v?.currentTime || 0;
+          if (livePos > 30) {
+            fetchUrl = `${fetchUrl}&start=${Math.max(0, Math.floor(livePos - 15))}`;
+          }
+        }
+        const res = await fetch(fetchUrl, { signal: controller.signal });
         if (!res.ok || !res.body) {
           if (!cancelled) setLoadingSubs(false);
           return;
@@ -1118,6 +1137,17 @@ export default function OttPlayerPage() {
         method: 'DELETE',
       }).catch(() => {});
     }
+    if (hlsSessionIdRef.current) {
+      fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+      hlsSessionIdRef.current = '';
+    }
+    if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+    seekAccumRef.current = 0;
+    touchSeekRef.current = null;
+    setTouchSeekZone(null);
+    clearVisualSeekTime();
     setUrlInput(trimmed);
     setHistoryOpen(false);
     setLoading(true);
@@ -1128,6 +1158,12 @@ export default function OttPlayerPage() {
     setActiveMenu(null);
     setProbedInfo(null);
     setSelectedAudioIdx(0);
+    setSelectedSubUrl('');
+    setParsedCues([]);
+    setCustomSubTrack(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
     setUseTransmux(false);
     setForceTranscode(false);
     setTransmuxOffset(0);
