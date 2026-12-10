@@ -2664,13 +2664,20 @@ body {
 }
 
 .dash-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
   gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 6px;
 }
 
 .dash-card {
   position: relative;
+  flex: 0 0 240px;
+  scroll-snap-align: start;
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--border);
