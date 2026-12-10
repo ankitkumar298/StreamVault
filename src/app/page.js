@@ -252,6 +252,10 @@ export default function OttPlayerPage() {
   const [shareQrDataUrl, setShareQrDataUrl] = useState('');
   const [touchSeekZone, setTouchSeekZone] = useState(null); // { side: 'left' | 'right', seconds: number }
   const [seekBtnKick, setSeekBtnKick] = useState({ back: 0, fwd: 0 });
+  const [btnKick, setBtnKick] = useState({});
+  const kickBtn = useCallback((id) => {
+    setBtnKick((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+  }, []);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [seriesMeta, setSeriesMeta] = useState({ checked: false, showName: '', map: {} });
   const [epFrameThumbs, setEpFrameThumbs] = useState({});
@@ -2670,23 +2674,35 @@ export default function OttPlayerPage() {
             type="button"
             className="circle-btn"
             title="Episodes"
-            onClick={() =>
-              setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')
-            }
+            onClick={() => {
+              kickBtn('epTop');
+              setActiveMenu(activeMenu === 'episodes' ? null : 'episodes');
+            }}
           >
-            <IconEpisodes />
+            <span
+              key={`epTop-${btnKick.epTop || 0}`}
+              className={btnKick.epTop ? 'anim-origin-drop' : undefined}
+            >
+              <IconEpisodes />
+            </span>
           </button>
           <button
             type="button"
             className="circle-btn"
             title="Download"
             onClick={() => {
+              kickBtn('dl');
               setDownloadChoice('current');
               setDlDropdownOpen(false);
               setActiveMenu(activeMenu === 'download' ? null : 'download');
             }}
           >
-            <IconDownload />
+            <span
+              key={`dl-${btnKick.dl || 0}`}
+              className={btnKick.dl ? 'anim-origin-drop' : undefined}
+            >
+              <IconDownload />
+            </span>
           </button>
         </div>
       </div>
@@ -3213,13 +3229,37 @@ export default function OttPlayerPage() {
 
         <div className="ott-controls">
           <div className="ott-ctrl-left">
-            <button type="button" className="ctrl-btn" onClick={togglePlay}>
-              {playing ? <IconPause size={17} /> : <IconPlay size={17} />}
+            <button
+              type="button"
+              className="ctrl-btn"
+              onClick={() => {
+                kickBtn('play');
+                togglePlay();
+              }}
+            >
+              <span
+                key={`play-${btnKick.play || 0}`}
+                className={btnKick.play ? 'anim-origin-drop' : undefined}
+              >
+                {playing ? <IconPause size={17} /> : <IconPlay size={17} />}
+              </span>
             </button>
 
             <div className="vol-wrap">
-              <button type="button" className="ctrl-btn" onClick={toggleMute}>
-                {muted || volume === 0 ? <IconMute /> : <IconVolume />}
+              <button
+                type="button"
+                className="ctrl-btn"
+                onClick={() => {
+                  kickBtn('mute');
+                  toggleMute();
+                }}
+              >
+                <span
+                  key={`mute-${btnKick.mute || 0}`}
+                  className={btnKick.mute ? 'anim-origin-drop' : undefined}
+                >
+                  {muted || volume === 0 ? <IconMute /> : <IconVolume />}
+                </span>
               </button>
               <div className="vol-slider-box">
                 <input
@@ -3273,58 +3313,103 @@ export default function OttPlayerPage() {
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
               title="Picture-in-Picture"
-              onClick={togglePiP}
+              onClick={() => {
+                kickBtn('pip');
+                togglePiP();
+              }}
             >
-              <IconPiP />
+              <span
+                key={`pip-${btnKick.pip || 0}`}
+                className={btnKick.pip ? 'anim-origin-drop' : undefined}
+              >
+                <IconPiP />
+              </span>
             </button>
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
               title="Screen & Aspect Ratio"
-              onClick={() => setActiveMenu(activeMenu === 'screen' ? null : 'screen')}
+              onClick={() => {
+                kickBtn('screen');
+                setActiveMenu(activeMenu === 'screen' ? null : 'screen');
+              }}
             >
-              {screenFit === 'Crop' || cropRatio !== 'None' ? (
-                <IconCropMarks />
-              ) : screenFit === 'Stretch' ? (
-                <IconStretch />
-              ) : (
-                <IconScreen />
-              )}
+              <span
+                key={`screen-${btnKick.screen || 0}`}
+                className={btnKick.screen ? 'anim-crop' : undefined}
+              >
+                {screenFit === 'Crop' || cropRatio !== 'None' ? (
+                  <IconCropMarks />
+                ) : screenFit === 'Stretch' ? (
+                  <IconStretch />
+                ) : (
+                  <IconScreen />
+                )}
+              </span>
             </button>
             <button
               type="button"
               className="ctrl-btn"
-              onClick={() => setActiveMenu(activeMenu === 'speed' ? null : 'speed')}
+              onClick={() => {
+                kickBtn('speed');
+                setActiveMenu(activeMenu === 'speed' ? null : 'speed');
+              }}
             >
-              {playbackRate}×
+              <span
+                key={`speed-${btnKick.speed || 0}`}
+                className={btnKick.speed ? 'anim-origin-drop' : undefined}
+              >
+                {playbackRate}×
+              </span>
             </button>
             {mediaInfo.kind === 'zip' && (
               <button
                 type="button"
                 className="ctrl-btn"
-                onClick={() =>
-                  setActiveMenu(activeMenu === 'episodes' ? null : 'episodes')
-                }
+                onClick={() => {
+                  kickBtn('episodes');
+                  setActiveMenu(activeMenu === 'episodes' ? null : 'episodes');
+                }}
               >
-                <IconEpisodes size={15} /> EPISODES
+                <span
+                  key={`ep-${btnKick.episodes || 0}`}
+                  className={btnKick.episodes ? 'anim-origin-drop' : undefined}
+                >
+                  <IconEpisodes size={15} />
+                </span>{' '}
+                EPISODES
               </button>
             )}
             <button
               type="button"
               className="ctrl-btn amber"
-              onClick={() => setActiveMenu(activeMenu === 'audio' ? null : 'audio')}
+              onClick={() => {
+                kickBtn('audio');
+                setActiveMenu(activeMenu === 'audio' ? null : 'audio');
+              }}
             >
-              <IconAudio />{' '}
+              <span
+                key={`audio-${btnKick.audio || 0}`}
+                className={btnKick.audio ? 'anim-mic' : undefined}
+              >
+                <IconAudio />
+              </span>{' '}
               <span className="ctrl-label-hide-portrait">{activeAudioLabel}</span>
             </button>
             <button
               type="button"
               className={`ctrl-btn ${activeSubTrack && subtitleEnabled ? 'amber' : ''}`}
-              onClick={() =>
-                setActiveMenu(activeMenu === 'subtitles' ? null : 'subtitles')
-              }
+              onClick={() => {
+                kickBtn('cc');
+                setActiveMenu(activeMenu === 'subtitles' ? null : 'subtitles');
+              }}
             >
-              <IconCC />{' '}
+              <span
+                key={`cc-${btnKick.cc || 0}`}
+                className={btnKick.cc ? 'anim-cc' : undefined}
+              >
+                <IconCC />
+              </span>{' '}
               <span className="ctrl-label-hide-portrait">
                 {activeSubTrack && subtitleEnabled ? activeSubTrack.code || 'ON' : 'OFF'}
               </span>
@@ -3332,17 +3417,34 @@ export default function OttPlayerPage() {
             <button
               type="button"
               className="ctrl-btn ctrl-hide-portrait"
-              onClick={() => setActiveMenu(activeMenu === 'quality' ? null : 'quality')}
+              onClick={() => {
+                kickBtn('quality');
+                setActiveMenu(activeMenu === 'quality' ? null : 'quality');
+              }}
             >
-              <IconDoubleChevronUp /> {bufferMode === 'saver' ? 'Data Saver' : 'Auto'} · {realResolution}
+              <span
+                key={`qual-${btnKick.quality || 0}`}
+                className={btnKick.quality ? 'anim-origin-drop' : undefined}
+              >
+                <IconDoubleChevronUp />
+              </span>{' '}
+              {bufferMode === 'saver' ? 'Data Saver' : 'Auto'} · {realResolution}
             </button>
             <button
               type="button"
               className="ctrl-btn"
               title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-              onClick={toggleFullscreen}
+              onClick={() => {
+                kickBtn('fs');
+                toggleFullscreen();
+              }}
             >
-              {isFullscreen ? <IconExitFullscreen /> : <IconFullscreen />}
+              <span
+                key={`fs-${btnKick.fs || 0}`}
+                className={btnKick.fs ? 'anim-origin-drop' : undefined}
+              >
+                {isFullscreen ? <IconExitFullscreen /> : <IconFullscreen />}
+              </span>
             </button>
           </div>
         </div>

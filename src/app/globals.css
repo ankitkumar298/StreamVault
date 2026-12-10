@@ -107,6 +107,7 @@ body {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  animation: ott-pop-drop 0.28s cubic-bezier(0.22, 1.28, 0.36, 1);
 }
 
 .history-item {
@@ -447,11 +448,16 @@ body {
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s ease;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.15s ease;
 }
 
 .circle-btn:hover {
   background: rgba(255, 255, 255, 0.22);
+}
+
+.circle-btn:active {
+  transform: scale(0.84);
+  transition-duration: 0.08s;
 }
 
 .ott-title-wrap {
@@ -690,15 +696,144 @@ body {
   letter-spacing: 0.02em;
   padding: 5px 8px;
   border-radius: 6px;
-  transition: background 0.12s ease, opacity 0.12s ease;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.12s ease, opacity 0.12s ease;
 }
 
 .ctrl-btn:hover {
   background: rgba(255, 255, 255, 0.12);
 }
 
+.ctrl-btn:active,
+.pill-btn:active:not(:disabled),
+.dl-btn-share:active,
+.dl-btn-cancel:active,
+.dl-btn-primary:active,
+.history-btn:active,
+.history-hdr-btn:active,
+.launcher-btn:active:not(:disabled) {
+  transform: scale(0.88);
+  transition-duration: 0.08s;
+}
+
+.pill-btn,
+.dl-btn-share,
+.dl-btn-cancel,
+.dl-btn-primary,
+.history-btn,
+.history-hdr-btn,
+.launcher-btn {
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+}
+
+.ott-center-play:active {
+  transform: translate(-50%, -50%) scale(0.82);
+  transition-duration: 0.08s;
+}
+
 .ctrl-btn.amber {
   color: #ff9000;
+}
+
+/* OriginOS 7 Liquid Drop & Micro-Icon Animations */
+.anim-origin-drop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: origin-drop 0.42s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.anim-mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: origin-mic-drop 0.44s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.anim-cc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: origin-cc-drop 0.42s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.anim-crop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: origin-crop-drop 0.42s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+@keyframes origin-drop {
+  0% {
+    transform: scale(0.74, 1.24) translateY(-2px);
+  }
+  38% {
+    transform: scale(1.18, 0.86) translateY(2px);
+  }
+  68% {
+    transform: scale(0.95, 1.06) translateY(-1px);
+  }
+  100% {
+    transform: scale(1, 1) translateY(0);
+  }
+}
+
+@keyframes origin-mic-drop {
+  0% {
+    transform: scale(0.75, 1.26) translateY(-2px);
+  }
+  40% {
+    transform: scale(1.22, 0.84) translateY(1px);
+    filter: drop-shadow(0 0 8px rgba(255, 144, 0, 0.72));
+  }
+  70% {
+    transform: scale(0.94, 1.08);
+  }
+  100% {
+    transform: scale(1, 1);
+    filter: none;
+  }
+}
+
+@keyframes origin-cc-drop {
+  0% {
+    transform: scale(0.78) rotate(-8deg) translateY(-2px);
+  }
+  42% {
+    transform: scale(1.2, 0.88) rotate(5deg) translateY(1px);
+  }
+  72% {
+    transform: scale(0.95, 1.05) rotate(-2deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg) translateY(0);
+  }
+}
+
+@keyframes origin-crop-drop {
+  0% {
+    transform: scale(0.76);
+  }
+  38% {
+    transform: scale(1.24, 0.82);
+  }
+  70% {
+    transform: scale(0.88, 1.16);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes ott-pop-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.93);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .ctrl-seek-kick-back {
@@ -931,6 +1066,7 @@ body {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
   z-index: 40;
   overflow: hidden;
+  animation: ott-pop-drop 0.26s cubic-bezier(0.22, 1.32, 0.36, 1);
 }
 
 .ott-popover.wide {
@@ -969,6 +1105,7 @@ body {
   overflow: visible;
   display: flex;
   flex-direction: column;
+  animation: ott-pop-drop 0.28s cubic-bezier(0.22, 1.28, 0.36, 1);
 }
 
 .ott-dl-modal .pop-header {
