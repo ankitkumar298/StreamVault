@@ -290,6 +290,7 @@ export default function OttPlayerPage() {
   const stallTimesRef = useRef([]);
   const lastUserSeekAtRef = useRef(0);
   const lastIntendedSeekRef = useRef({ time: 0, at: 0 });
+  const isScrubbingRef = useRef(false);
   const pendingVisualTimerRef = useRef(null);
   const touchSeekTimerRef = useRef(null);
   const touchSeekRef = useRef(null);
@@ -461,36 +462,46 @@ export default function OttPlayerPage() {
         return;
       }
 
-      try {
-        const res = await fetch('/api/hls/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: ac.signal,
-          body: JSON.stringify({
-            streamPath: baseStreamPath,
-            audioIndex: selectedAudioIdx,
-            start: Math.floor(transmuxOffset),
-            transcode: forceTranscode,
-            mode: bufferModeRef.current,
-            prevSessionId: hlsSessionIdRef.current,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data?.playlistUrl) {
-          throw new Error(data?.error || 'HLS start failed');
-        }
-        if (cancelled) {
-          fetch(`/api/hls/start?sessionId=${encodeURIComponent(data.sessionId)}`, {
-            method: 'DELETE',
-          }).catch(() => {});
-          return;
-        }
-        hlsSessionIdRef.current = data.sessionId;
-        attachPlaylist(data.playlistUrl);
-      } catch (err) {
-        if (!cancelled && !ac.signal.aborted) {
-          setIsBuffering(false);
-          showToast(err?.message || 'Stream load failed');
+      let hlsStarted = false;
+      for (let attempt = 0; attempt < 2 && !cancelled && !ac.signal.aborted; attempt++) {
+        try {
+          const res = await fetch('/api/hls/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ac.signal,
+            body: JSON.stringify({
+              streamPath: baseStreamPath,
+              audioIndex: selectedAudioIdx,
+              start: Math.floor(transmuxOffset),
+              transcode: forceTranscode,
+              mode: bufferModeRef.current,
+              prevSessionId: hlsSessionIdRef.current,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data?.playlistUrl) {
+            throw new Error(data?.error || 'HLS start failed');
+          }
+          if (cancelled) {
+            fetch(`/api/hls/start?sessionId=${encodeURIComponent(data.sessionId)}`, {
+              method: 'DELETE',
+            }).catch(() => {});
+            return;
+          }
+          hlsSessionIdRef.current = data.sessionId;
+          attachPlaylist(data.playlistUrl);
+          hlsStarted = true;
+          break;
+        } catch (err) {
+          if (cancelled || ac.signal.aborted) return;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 800));
+            continue;
+          }
+          if (!hlsStarted) {
+            setIsBuffering(false);
+            showToast(err?.message || 'Stream load failed');
+          }
         }
       }
     })();
@@ -1878,6 +1889,8 @@ export default function OttPlayerPage() {
       if (floored !== Math.floor(transmuxOffset)) {
         setIsBuffering(true);
         setTransmuxOffset(floored);
+      } else {
+        v.currentTime = Math.max(0, target - transmuxOffset);
       }
     } else if (v.readyState < 1) {
       pendingRestoreTimeRef.current = target;
@@ -1898,6 +1911,7 @@ export default function OttPlayerPage() {
     wakeControls();
     const res = computeSeekFromPointer(e.clientX);
     if (!res) return;
+    isScrubbingRef.current = true;
     setIsScrubbing(true);
     setHoverSeek(res);
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1910,7 +1924,8 @@ export default function OttPlayerPage() {
   }
 
   function handleSeekPointerUp(e) {
-    if (!isScrubbing) return;
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
     setIsScrubbing(false);
     const res = computeSeekFromPointer(e.clientX);
     if (res) {
@@ -2635,6 +2650,8 @@ export default function OttPlayerPage() {
               const nowPos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
               if (
                 !useTransmux &&
+                !v.seeking &&
+                Date.now() - lastUserSeekAtRef.current > 1500 &&
                 pendingVisualTime !== null &&
                 Math.abs(nowPos - pendingVisualTime) > 12
               ) {
