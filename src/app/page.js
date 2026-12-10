@@ -276,6 +276,7 @@ export default function OttPlayerPage() {
   const boostFilterRef = useRef(null);
   const connectedVideoRef = useRef(null);
   const pendingRestoreTimeRef = useRef(0);
+  const nativeSeekWatchdogRef = useRef(null);
   const thumbCanvasRef = useRef(null);
   const lastProgressWriteRef = useRef(0);
   const seekAccumRef = useRef(0);
@@ -1068,7 +1069,10 @@ export default function OttPlayerPage() {
         const streamPath = buildZipEntryUrl(mediaInfo.url, item, false);
         const thumbUrl = `/api/frame-thumb?streamPath=${encodeURIComponent(streamPath)}&t=65`;
         try {
-          const res = await fetch(thumbUrl);
+          let res = await fetch(thumbUrl);
+          if (!res.ok && !cancelled) {
+            res = await fetch(`/api/frame-thumb?streamPath=${encodeURIComponent(streamPath)}&t=12`);
+          }
           if (!res.ok) continue;
           const blob = await res.blob();
           if (cancelled || blob.size < 200) continue;
@@ -1650,7 +1654,7 @@ export default function OttPlayerPage() {
     if (pendingVisualTimerRef.current) clearTimeout(pendingVisualTimerRef.current);
     pendingVisualTimerRef.current = setTimeout(() => {
       setPendingVisualTime(null);
-    }, 20000);
+    }, 6000);
   }
 
   function clearVisualSeekTime() {
@@ -1713,6 +1717,16 @@ export default function OttPlayerPage() {
       pendingRestoreTimeRef.current = target;
     } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
+      if (nativeSeekWatchdogRef.current) clearTimeout(nativeSeekWatchdogRef.current);
+      nativeSeekWatchdogRef.current = setTimeout(() => {
+        const cur = videoRef.current;
+        if (!cur || useTransmux) return;
+        if (Math.abs((cur.currentTime || 0) - target) > 8) {
+          setIsBuffering(true);
+          setTransmuxOffset(Math.floor(target));
+          setUseTransmux(true);
+        }
+      }, 3000);
     } else {
       scheduleTransmuxSeek(target);
     }
@@ -2025,6 +2039,16 @@ export default function OttPlayerPage() {
       pendingRestoreTimeRef.current = target;
     } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
+      if (nativeSeekWatchdogRef.current) clearTimeout(nativeSeekWatchdogRef.current);
+      nativeSeekWatchdogRef.current = setTimeout(() => {
+        const cur = videoRef.current;
+        if (!cur || useTransmux) return;
+        if (Math.abs((cur.currentTime || 0) - target) > 8) {
+          setIsBuffering(true);
+          setTransmuxOffset(Math.floor(target));
+          setUseTransmux(true);
+        }
+      }, 3000);
     } else {
       const floored = Math.floor(target);
       setIsBuffering(true);
@@ -2817,11 +2841,14 @@ export default function OttPlayerPage() {
             onSeeking={() => setIsBuffering(true)}
             onSeeked={(e) => {
               const v = e.currentTarget;
+              if (nativeSeekWatchdogRef.current) {
+                clearTimeout(nativeSeekWatchdogRef.current);
+                nativeSeekWatchdogRef.current = null;
+              }
               const nowPos = useTransmux ? transmuxOffset + v.currentTime : v.currentTime;
               if (
                 !useTransmux &&
                 !v.seeking &&
-                Date.now() - lastUserSeekAtRef.current > 1500 &&
                 pendingVisualTime !== null &&
                 Math.abs(nowPos - pendingVisualTime) > 12
               ) {
