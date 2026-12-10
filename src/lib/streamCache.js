@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { fetchWithRetry } from '@/lib/remoteZip';
 
 const CACHE_DIR = path.join(os.tmpdir(), 'streamvault-cache');
 if (!fs.existsSync(CACHE_DIR)) {
@@ -144,14 +145,13 @@ export function startOrGetCache(url, initialMode = 'auto') {
   (async () => {
     let writeStream = null;
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithRetry(url, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         },
-        redirect: 'follow',
         signal: entry.controller.signal,
-      });
+      }, 0);
 
       if (!res.ok) {
         throw new Error(`Upstream HTTP ${res.status}`);

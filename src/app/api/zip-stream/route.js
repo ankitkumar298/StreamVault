@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import {
   BROWSER_UA,
   fetchWithRetry,
-  validateHttpUrl,
+  validateSafeExternalUrl,
   getMimeType,
   getExtension,
   getZipEntryDataOffset,
@@ -94,17 +94,16 @@ export async function GET(request) {
     const asDownload = searchParams.get('download') === '1';
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
     const isHlsChunk = searchParams.get('hls') === '1';
-    const chunkCap = isHlsChunk
-      ? 16 * 1024 * 1024
-      : mode === 'saver'
-      ? 1024 * 1024
-      : 4 * 1024 * 1024;
+    const chunkCap =
+      mode === 'saver'
+        ? 4 * 1024 * 1024
+        : 16 * 1024 * 1024;
 
     if (!rawUrl || Number.isNaN(offset) || Number.isNaN(compSize) || Number.isNaN(uncompSize)) {
       return new Response('Missing or invalid ZIP entry parameters', { status: 400 });
     }
 
-    const url = validateHttpUrl(rawUrl);
+    const url = await validateSafeExternalUrl(rawUrl);
     const dataOffset = await getZipEntryDataOffset(url, offset);
     const ext = getExtension(name);
     const mimeType = asVtt ? 'text/vtt; charset=utf-8' : getMimeType(name);

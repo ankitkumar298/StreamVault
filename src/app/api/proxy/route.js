@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { validateHttpUrl, getMimeType, fetchWithRetry } from '@/lib/remoteZip';
+import { validateSafeExternalUrl, getMimeType, fetchWithRetry } from '@/lib/remoteZip';
 import { startOrGetCache, waitForBytes, markCacheRead } from '@/lib/streamCache';
 
 export const runtime = 'nodejs';
@@ -89,17 +89,16 @@ export async function GET(request) {
     const asDownload = searchParams.get('download') === '1';
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
     const isHlsChunk = searchParams.get('hls') === '1';
-    const chunkCap = isHlsChunk
-      ? 16 * 1024 * 1024
-      : mode === 'saver'
-      ? 1024 * 1024
-      : 4 * 1024 * 1024;
+    const chunkCap =
+      mode === 'saver'
+        ? 4 * 1024 * 1024
+        : 16 * 1024 * 1024;
 
     if (!rawUrl) {
       return new Response('Missing url parameter', { status: 400 });
     }
 
-    const targetUrl = validateHttpUrl(rawUrl);
+    const targetUrl = await validateSafeExternalUrl(rawUrl);
     const rangeHeader = request.headers.get('range');
 
     if (useCache) {

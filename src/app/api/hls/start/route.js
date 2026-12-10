@@ -11,6 +11,10 @@ export async function POST(request) {
     const audioIndex = Math.max(0, Number(body?.audioIndex || 0));
     const start = Math.max(0, Math.floor(Number(body?.start || 0)));
     const transcode = Boolean(body?.transcode);
+    const copyAudio = Boolean(body?.copyAudio);
+    const fmp4 = Boolean(body?.fmp4);
+    const videoCodec = String(body?.videoCodec || '');
+    const isHdr = Boolean(body?.isHdr);
     const mode = body?.mode === 'saver' ? 'saver' : 'auto';
     const prevSessionId = body?.prevSessionId || '';
 
@@ -28,6 +32,10 @@ export async function POST(request) {
       audioIndex,
       start,
       transcode,
+      copyAudio,
+      fmp4,
+      videoCodec,
+      isHdr,
       mode,
       prevSessionId,
       signal: request.signal,

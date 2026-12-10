@@ -9,7 +9,7 @@ export async function GET(_request, context) {
   const sessionId = params?.sessionId || '';
   const file = params?.file || '';
 
-  if (!/^[a-f0-9]+$/i.test(sessionId) || !/^(index\.m3u8|seg_\d+\.ts)$/.test(file)) {
+  if (!/^[a-f0-9]+$/i.test(sessionId) || !/^(index\.m3u8|init\.mp4|seg_\d+\.(?:ts|m4s))$/.test(file)) {
     return new Response('Invalid path', { status: 400 });
   }
 
@@ -33,11 +33,16 @@ export async function GET(_request, context) {
 
   const data = await fs.promises.readFile(/*turbopackIgnore: true*/ filePath);
   const isPlaylist = file.endsWith('.m3u8');
+  const contentType = isPlaylist
+    ? 'application/vnd.apple.mpegurl'
+    : file.endsWith('.mp4') || file.endsWith('.m4s')
+    ? 'video/mp4'
+    : 'video/mp2t';
 
   return new Response(data, {
     status: 200,
     headers: {
-      'Content-Type': isPlaylist ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
+      'Content-Type': contentType,
       'Cache-Control': isPlaylist ? 'no-store' : 'public, max-age=3600',
     },
   });

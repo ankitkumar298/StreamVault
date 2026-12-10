@@ -3,6 +3,7 @@
 import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import Hls from 'hls.js';
 import QRCode from 'qrcode';
+import { SubtitleOverlay, TimeDisplay, SeekBar } from '@/components/PlayerTimeComponents';
 import {
   IconBack,
   IconPlay,
@@ -181,6 +182,137 @@ function findCueAtTime(cues, time) {
   return '';
 }
 
+const PLAYBACK_MODES = ['direct', 'remux', 'audio_transcode', 'full_transcode'];
+const PLAYABLE_AUDIO_ALLOWLIST = new Set(['AAC', 'MP3', 'OPUS', 'VORBIS', 'FLAC']);
+const HLS_COPY_AUDIO_ALLOWLIST = new Set(['AAC', 'MP3']);
+
+function buildVideoCodecMime(video) {
+  if (!video?.codec) return '';
+  const c = video.codec.toUpperCase();
+  const prof = (video.profile || '').toLowerCase();
+  const pixFmt = (video.pixFmt || '').toLowerCase();
+  const is10Bit = pixFmt.includes('10') || prof.includes('10');
+  const lvl = typeof video.level === 'number' && video.level > 0 ? video.level : null;
+
+  if (c === 'H264' || c === 'AVC1') {
+    if (is10Bit) return 'avc1.6E0028';
+    const profHex = prof.includes('baseline')
+      ? '42E0'
+      : prof.includes('main')
+      ? '4D40'
+      : '6400';
+    const lvlHex = lvl ? lvl.toString(16).toUpperCase().padStart(2, '0') : '28';
+    return `avc1.${profHex}${lvlHex}`;
+  }
+  if (c === 'HEVC' || c === 'H265') {
+    const lvlNum = lvl && lvl > 10 ? lvl : 93;
+    return is10Bit ? `hvc1.2.4.L${lvlNum}.B0` : `hvc1.1.6.L${lvlNum}.B0`;
+  }
+  if (c === 'AV1' || c === 'AV01') {
+    return is10Bit ? 'av01.0.08M.10' : 'av01.0.08M.08';
+  }
+  if (c === 'VP9') {
+    return is10Bit ? 'vp09.02.41.10' : 'vp09.00.41.08';
+  }
+  if (c === 'VP8') return 'vp8';
+  return '';
+}
+
+function buildAudioCodecMime(audio) {
+  if (!audio?.codec) return '';
+  const c = audio.codec.toUpperCase();
+  if (c === 'AAC') {
+    const prof = (audio.profile || '').toLowerCase();
+    return prof.includes('he-aac') ? 'mp4a.40.5' : 'mp4a.40.2';
+  }
+  if (c === 'MP3') return 'mp3';
+  if (c === 'OPUS') return 'opus';
+  if (c === 'VORBIS') return 'vorbis';
+  if (c === 'FLAC') return 'flac';
+  return '';
+}
+
+function canPlayCodecMime(videoEl, containerMime, codecMime) {
+  const fullMime = codecMime ? `${containerMime}; codecs="${codecMime}"` : containerMime;
+  const mseOk =
+    typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
+      ? MediaSource.isTypeSupported(fullMime)
+      : false;
+  const elOk = Boolean(videoEl?.canPlayType?.(fullMime));
+  return mseOk || elOk;
+}
+
+function choosePlaybackMode({
+  probedData,
+  mediaInfo,
+  audioIndex = 0,
+  videoEl,
+  useSeekCache = false,
+  failedModes = new Set(),
+}) {
+  const video = probedData?.video || null;
+  const audio = probedData?.audioTracks?.[audioIndex] || probedData?.audioTracks?.[0] || null;
+  const vCodec = (video?.codec || '').toUpperCase();
+  const aCodec = (audio?.codec || '').toUpperCase();
+  const container = (probedData?.container || '').toLowerCase();
+  const pixFmt = (video?.pixFmt || '').toLowerCase();
+  const prof = (video?.profile || '').toLowerCase();
+  const is10Bit = pixFmt.includes('10') || prof.includes('10');
+  const isHdr =
+    video?.colorTransfer === 'smpte2084' || video?.colorTransfer === 'arib-std-b67';
+
+  const vMime = buildVideoCodecMime(video);
+  const aMime = buildAudioCodecMime(audio);
+  const isFmp4Codec = vCodec === 'HEVC' || vCodec === 'H265' || vCodec === 'AV1' || vCodec === 'AV01' || vCodec === 'VP9';
+  const isNativeContainer =
+    container.includes('mp4') ||
+    container.includes('mov') ||
+    container.includes('webm') ||
+    container.includes('ogg');
+  const nativeMime = container.includes('webm') ? 'video/webm' : 'video/mp4';
+
+  const audioPlayableDirect = !audio || (PLAYABLE_AUDIO_ALLOWLIST.has(aCodec) && (!aMime || canPlayCodecMime(videoEl, nativeMime, aMime)));
+  const videoPlayableDirect = Boolean(
+    vMime &&
+      !(vCodec === 'H264' && is10Bit) &&
+      canPlayCodecMime(videoEl, nativeMime, vMime)
+  );
+
+  const hlsMime = isFmp4Codec ? 'video/mp4' : 'video/mp2t';
+  const videoPlayableInHls = Boolean(
+    vMime &&
+      !(vCodec === 'H264' && is10Bit) &&
+      (vCodec === 'H264' || vCodec === 'AVC1' || isFmp4Codec) &&
+      canPlayCodecMime(videoEl, hlsMime, vMime)
+  );
+  const audioCopyableInHls =
+    !audio ||
+    (HLS_COPY_AUDIO_ALLOWLIST.has(aCodec) &&
+      (audio.channels || 2) <= 2 &&
+      (!aMime || canPlayCodecMime(videoEl, hlsMime, aMime)));
+
+  for (const mode of PLAYBACK_MODES) {
+    if (failedModes.has(mode)) continue;
+    if (mode === 'direct') {
+      if (!useSeekCache && audioIndex === 0 && isNativeContainer && videoPlayableDirect && audioPlayableDirect) {
+        return { mode: 'direct', fmp4: false, copyAudio: true, videoCodec: vCodec, isHdr };
+      }
+    } else if (mode === 'remux') {
+      if (videoPlayableInHls && audioCopyableInHls) {
+        return { mode: 'remux', fmp4: isFmp4Codec, copyAudio: true, videoCodec: vCodec, isHdr };
+      }
+    } else if (mode === 'audio_transcode') {
+      if (videoPlayableInHls) {
+        return { mode: 'audio_transcode', fmp4: isFmp4Codec, copyAudio: false, videoCodec: vCodec, isHdr };
+      }
+    } else if (mode === 'full_transcode') {
+      return { mode: 'full_transcode', fmp4: false, copyAudio: false, videoCodec: vCodec, isHdr };
+    }
+  }
+
+  return { mode: 'full_transcode', fmp4: false, copyAudio: false, videoCodec: vCodec, isHdr };
+}
+
 export default function OttPlayerPage() {
   // Source & Media State
   const [urlInput, setUrlInput] = useState('');
@@ -195,9 +327,46 @@ export default function OttPlayerPage() {
   // Playback State
   const [playing, setPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
+  const [showSpinner, setShowSpinner] = useState(false);
+  const spinnerTimerRef = useRef(null);
   const [duration, setDuration] = useState(0);
-  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const playbackTimeRef = useRef({ currentTime: 0, bufferedEnd: 0 });
+  const playbackListenersRef = useRef(new Set());
+  const playbackTimeStore = useMemo(
+    () => ({
+      subscribe: (cb) => {
+        playbackListenersRef.current.add(cb);
+        return () => playbackListenersRef.current.delete(cb);
+      },
+      getSnapshot: () => playbackTimeRef.current,
+    }),
+    []
+  );
+  const notifyPlaybackTime = useCallback((currentTime, bufferedEnd) => {
+    const prev = playbackTimeRef.current;
+    if (prev.currentTime === currentTime && prev.bufferedEnd === bufferedEnd) return;
+    playbackTimeRef.current = { currentTime, bufferedEnd };
+    playbackListenersRef.current.forEach((cb) => cb());
+  }, []);
+  useEffect(() => {
+    if (spinnerTimerRef.current) {
+      clearTimeout(spinnerTimerRef.current);
+      spinnerTimerRef.current = null;
+    }
+    if (isBuffering) {
+      spinnerTimerRef.current = setTimeout(() => setShowSpinner(true), 200);
+    } else {
+      setShowSpinner(false);
+    }
+    return () => {
+      if (spinnerTimerRef.current) {
+        clearTimeout(spinnerTimerRef.current);
+        spinnerTimerRef.current = null;
+      }
+    };
+  }, [isBuffering]);
+  const thumbCaptureInFlightRef = useRef(false);
+  const lastThumbAttemptAtRef = useRef(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -213,12 +382,24 @@ export default function OttPlayerPage() {
 
   // Real Audio / Video / Subtitle Properties
   const [dialogueBoost, setDialogueBoost] = useState(false);
+  const [enhanceVideo, setEnhanceVideo] = useState(false);
   const [probedInfo, setProbedInfo] = useState(null); // { duration, video, audioTracks, subtitleTracks }
   const [probingTracks, setProbingTracks] = useState(false);
   const [selectedAudioIdx, setSelectedAudioIdx] = useState(0);
   const [useTransmux, setUseTransmux] = useState(false);
   const [forceTranscode, setForceTranscode] = useState(false);
+  const [playbackMode, setPlaybackMode] = useState('direct'); // 'direct' | 'remux' | 'audio_transcode' | 'full_transcode'
+  const [hlsOptions, setHlsOptions] = useState({ copyAudio: false, fmp4: false, videoCodec: '', isHdr: false });
+  const [probeReady, setProbeReady] = useState(false);
+  const failedModesRef = useRef(new Set());
   const [transmuxOffset, setTransmuxOffset] = useState(0);
+  const [hlsSessionStart, setHlsSessionStart] = useState(0);
+  const transmuxOffsetRef = useRef(0);
+  useEffect(() => {
+    transmuxOffsetRef.current = transmuxOffset;
+  }, [transmuxOffset]);
+  const edgeWaitTimerRef = useRef(null);
+  const seekSeqRef = useRef(0);
   const [detectedResolution, setDetectedResolution] = useState('');
   const [screenFit, setScreenFit] = useState('Fit');
   const [aspectRatio, setAspectRatio] = useState('Default');
@@ -365,13 +546,15 @@ export default function OttPlayerPage() {
   }, [mediaInfo, activeEntry, useSeekCache]);
 
   const isHlsMode = Boolean(
-    baseStreamPath && (useTransmux || forceTranscode || mediaInfo?.kind === 'hls')
+    baseStreamPath &&
+      (mediaInfo?.kind === 'hls' || (probeReady && (useTransmux || forceTranscode)))
   );
 
   const streamUrl = useMemo(() => {
     if (!baseStreamPath || isHlsMode) return '';
-    return `${baseStreamPath}&mode=${bufferMode}`;
-  }, [baseStreamPath, isHlsMode, bufferMode]);
+    if (mediaInfo?.kind !== 'hls' && !probeReady) return '';
+    return baseStreamPath;
+  }, [baseStreamPath, isHlsMode, mediaInfo, probeReady]);
 
   // Manage hls.js MSE playback for YouTube-grade instant seeking & buffer control
   useEffect(() => {
@@ -393,7 +576,7 @@ export default function OttPlayerPage() {
       }
     };
 
-    const attachPlaylist = (playlistUrl) => {
+    const attachPlaylist = (playlistUrl, startPosition = 0) => {
       if (cancelled || !videoRef.current) return;
       stopCurrentHls();
 
@@ -402,7 +585,7 @@ export default function OttPlayerPage() {
         const hls = new Hls({
           maxBufferLength: mode === 'saver' ? 45 : 120,
           maxMaxBufferLength: mode === 'saver' ? 60 : 180,
-          backBufferLength: 600,
+          backBufferLength: 90,
           enableWorker: true,
           startFragPrefetch: true,
           lowLatencyMode: false,
@@ -411,6 +594,7 @@ export default function OttPlayerPage() {
           nudgeMaxRetry: 5,
           fragLoadingTimeOut: 30000,
           manifestLoadingTimeOut: 20000,
+          startPosition: Number.isFinite(startPosition) && startPosition > 0 ? startPosition : -1,
         });
         hlsRef.current = hls;
         hls.loadSource(playlistUrl);
@@ -447,10 +631,12 @@ export default function OttPlayerPage() {
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
             mediaRecoveries++;
             hls.recoverMediaError();
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !forceTranscode) {
-            setIsBuffering(true);
-            setForceTranscode(true);
-            showToast('Converting video codec (Live H.264)...');
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            const curPos = transmuxOffsetRef.current + (videoRef.current?.currentTime || 0);
+            if (!advancePlaybackModeFallback(curPos)) {
+              setIsBuffering(false);
+              showToast('Stream playback failed — unsupported browser codec');
+            }
           } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoveries < 3) {
             netRecoveries++;
             setTimeout(() => {
@@ -485,8 +671,12 @@ export default function OttPlayerPage() {
             body: JSON.stringify({
               streamPath: baseStreamPath,
               audioIndex: selectedAudioIdx,
-              start: Math.floor(transmuxOffset),
+              start: Math.floor(hlsSessionStart),
               transcode: forceTranscode,
+              copyAudio: hlsOptions.copyAudio,
+              fmp4: hlsOptions.fmp4,
+              videoCodec: hlsOptions.videoCodec,
+              isHdr: hlsOptions.isHdr,
               mode: bufferModeRef.current,
               prevSessionId: hlsSessionIdRef.current,
             }),
@@ -502,7 +692,17 @@ export default function OttPlayerPage() {
             return;
           }
           hlsSessionIdRef.current = data.sessionId;
-          attachPlaylist(data.playlistUrl);
+          const actualStart =
+            typeof data.actualStart === 'number' && Number.isFinite(data.actualStart)
+              ? data.actualStart
+              : hlsSessionStart;
+          const reqStart =
+            typeof data.requestedStart === 'number' && Number.isFinite(data.requestedStart)
+              ? data.requestedStart
+              : hlsSessionStart;
+          setTransmuxOffset(actualStart);
+          const startPos = Math.max(0, reqStart - actualStart);
+          attachPlaylist(data.playlistUrl, startPos);
           hlsStarted = true;
           break;
         } catch (err) {
@@ -524,21 +724,28 @@ export default function OttPlayerPage() {
       ac.abort();
       stopCurrentHls();
     };
-  }, [baseStreamPath, isHlsMode, mediaInfo, useTransmux, forceTranscode, selectedAudioIdx, transmuxOffset, showToast]);
+  }, [baseStreamPath, isHlsMode, mediaInfo, useTransmux, forceTranscode, hlsOptions, selectedAudioIdx, hlsSessionStart, showToast]);
 
-  // Probe real embedded audio & subtitle tracks via ffprobe
+  // Probe BEFORE attaching video when container/codec is uncertain, then pick cheapest mode
   useEffect(() => {
     if (!baseStreamPath) {
       setProbedInfo(null);
+      setProbeReady(false);
       return;
     }
     let cancelled = false;
+    failedModesRef.current = new Set();
     setProbingTracks(true);
+    setProbeReady(mediaInfo?.kind === 'hls');
+    setIsBuffering(true);
     setProbedInfo(null);
     setSelectedAudioIdx(0);
     setUseTransmux(false);
     setForceTranscode(false);
+    setPlaybackMode('direct');
+    setHlsOptions({ copyAudio: false, fmp4: false, videoCodec: '', isHdr: false });
     setTransmuxOffset(0);
+    setHlsSessionStart(0);
 
     fetch('/api/media-tracks', {
       method: 'POST',
@@ -551,53 +758,26 @@ export default function OttPlayerPage() {
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data && !data.error) {
+        if (cancelled) return;
+        if (data && !data.error) {
           setProbedInfo(data);
           const v = videoRef.current;
-          const vCodec = (data.video?.codec || '').toUpperCase();
-          const vPixFmt = (data.video?.pixFmt || '').toLowerCase();
-          const vProfile = (data.video?.profile || '').toLowerCase();
-          const firstAudioCodec = (data.audioTracks?.[0]?.codec || '').toUpperCase();
-
-          const needsAudioTransmux = [
-            'EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP', 'WMAV2', 'WMAPRO', 'PCM_S16LE', 'PCM_S24LE',
-          ].includes(firstAudioCodec);
-
-          const legacyVideoCodecs = new Set([
-            'MPEG4', 'MSMPEG4V3', 'MSMPEG4V2', 'WMV3', 'WMV2', 'WMV1', 'VC1',
-            'FLV1', 'MPEG2VIDEO', 'MPEG1VIDEO', 'THEORA', 'PRORES', 'RV40', 'RV30',
-            'VP6F', 'CINEPAK', 'SVQ3', 'MJPEG',
-          ]);
-          const isHevc = vCodec === 'HEVC' || vCodec === 'H265';
-          const is10Bit = vPixFmt.includes('10') || vProfile.includes('10');
-          const browserSupportsHevc = Boolean(
-            is10Bit
-              ? v?.canPlayType?.('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
-                  v?.canPlayType?.('video/mp4; codecs="hev1.2.4.L120.B0"')
-              : v?.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-                  v?.canPlayType?.('video/mp4; codecs="hev1.1.6.L93.B0"')
-          );
-          const isAv1 = vCodec === 'AV1' || vCodec === 'AV01';
-          const browserSupportsAv1 = Boolean(
-            is10Bit
-              ? v?.canPlayType?.('video/mp4; codecs="av01.0.08M.10"') ||
-                  v?.canPlayType?.('video/webm; codecs="av01.0.08M.10"')
-              : v?.canPlayType?.('video/mp4; codecs="av01.0.08M.08"') ||
-                  v?.canPlayType?.('video/webm; codecs="av01.0.08M.08"')
-          );
-          const is10BitH264 =
-            (vCodec === 'H264' || vCodec === 'AVC1') && is10Bit;
-          const isWebVideoInTs =
-            needsAudioTransmux && ['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec);
-
-          const needsVideoTranscode =
-            legacyVideoCodecs.has(vCodec) ||
-            (isHevc && !browserSupportsHevc) ||
-            (isAv1 && !browserSupportsAv1) ||
-            is10BitH264 ||
-            isWebVideoInTs;
-
-          if (needsAudioTransmux || needsVideoTranscode) {
+          const decision = choosePlaybackMode({
+            probedData: data,
+            mediaInfo,
+            audioIndex: 0,
+            videoEl: v,
+            useSeekCache,
+            failedModes: failedModesRef.current,
+          });
+          setPlaybackMode(decision.mode);
+          setHlsOptions({
+            copyAudio: decision.copyAudio,
+            fmp4: decision.fmp4,
+            videoCodec: decision.videoCodec,
+            isHdr: decision.isHdr,
+          });
+          if (decision.mode !== 'direct') {
             const recentSeek =
               Date.now() - lastIntendedSeekRef.current.at < 25000
                 ? lastIntendedSeekRef.current.time
@@ -613,14 +793,18 @@ export default function OttPlayerPage() {
             );
             pendingRestoreTimeRef.current = 0;
             setTransmuxOffset(pos);
-            if (needsVideoTranscode) setForceTranscode(true);
+            setHlsSessionStart(pos);
+            setForceTranscode(decision.mode === 'full_transcode');
             setUseTransmux(true);
           }
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setProbingTracks(false);
+        if (!cancelled) {
+          setProbingTracks(false);
+          setProbeReady(true);
+        }
       });
 
     return () => {
@@ -653,6 +837,16 @@ export default function OttPlayerPage() {
     }
     return list;
   }, [customSubTrack, subtitleEntries, mediaInfo, probedInfo, baseStreamPath]);
+
+  const unsupportedSubTracks = useMemo(() => {
+    if (!probedInfo?.subtitleTracks?.length) return [];
+    return probedInfo.subtitleTracks
+      .filter((s) => !s.isTextBased)
+      .map((s) => ({
+        key: `unsup-${s.index}-${s.codec}`,
+        name: `${s.label} (${s.codec || 'IMAGE'})`,
+      }));
+  }, [probedInfo]);
 
   const activeSubTrack = useMemo(() => {
     if (availableSubTracks.length === 0) return null;
@@ -952,39 +1146,49 @@ export default function OttPlayerPage() {
         });
       }
 
-      if (captureThumb) {
-        let blob = v ? await captureVideoWebpBlob(v, thumbCanvasRef) : null;
-        if (!blob && !sessionBrightThumbRef.current && baseStreamPath) {
-          try {
-            const r = await fetch(
-              `/api/frame-thumb?streamPath=${encodeURIComponent(baseStreamPath)}&t=60`
-            );
-            if (r.ok) {
-              blob = await r.blob();
-            }
-          } catch {
-            // ignore
-          }
+      if (captureThumb && !sessionBrightThumbRef.current) {
+        const nowTs = Date.now();
+        if (thumbCaptureInFlightRef.current || nowTs - lastThumbAttemptAtRef.current < 30000) {
+          return;
         }
-        if (blob) {
-          sessionBrightThumbRef.current = true;
-          await saveThumbBlob(mediaInfo.url, blob);
-          const objUrl = URL.createObjectURL(blob);
-          setHistoryThumbs((prev) => {
-            if (prev[mediaInfo.url]) {
-              URL.revokeObjectURL(prev[mediaInfo.url]);
-            }
-            return { ...prev, [mediaInfo.url]: objUrl };
-          });
-          if (mediaInfo.kind === 'zip') {
-            const epThumbUrl = URL.createObjectURL(blob);
-            setEpFrameThumbs((prev) => {
-              if (prev[activeIndex]) {
-                URL.revokeObjectURL(prev[activeIndex]);
+        thumbCaptureInFlightRef.current = true;
+        lastThumbAttemptAtRef.current = nowTs;
+        try {
+          let blob = v ? await captureVideoWebpBlob(v, thumbCanvasRef) : null;
+          if (!blob && !sessionBrightThumbRef.current && baseStreamPath) {
+            try {
+              const r = await fetch(
+                `/api/frame-thumb?streamPath=${encodeURIComponent(baseStreamPath)}&t=60`
+              );
+              if (r.ok) {
+                blob = await r.blob();
               }
-              return { ...prev, [activeIndex]: epThumbUrl };
-            });
+            } catch {
+              // ignore
+            }
           }
+          if (blob) {
+            sessionBrightThumbRef.current = true;
+            await saveThumbBlob(mediaInfo.url, blob);
+            const objUrl = URL.createObjectURL(blob);
+            setHistoryThumbs((prev) => {
+              if (prev[mediaInfo.url]) {
+                URL.revokeObjectURL(prev[mediaInfo.url]);
+              }
+              return { ...prev, [mediaInfo.url]: objUrl };
+            });
+            if (mediaInfo.kind === 'zip') {
+              const epThumbUrl = URL.createObjectURL(blob);
+              setEpFrameThumbs((prev) => {
+                if (prev[activeIndex]) {
+                  URL.revokeObjectURL(prev[activeIndex]);
+                }
+                return { ...prev, [activeIndex]: epThumbUrl };
+              });
+            }
+          }
+        } finally {
+          thumbCaptureInFlightRef.current = false;
         }
       }
     },
@@ -1160,21 +1364,25 @@ export default function OttPlayerPage() {
     };
   }, [mediaInfo, useSeekCache]);
 
-  // Studio-grade 5-stage Dialogue Boost Web Audio chain (clean vocal clarity + dynamics leveling)
+  // Next-level Cinema Dialogue + Background Clarity Web Audio chain (works in Direct & HLS modes)
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid || !streamUrl) return;
+    if (!vid || (!streamUrl && !isHlsMode)) return;
 
     const applyBoostSettings = (ctx, nodes, enabled) => {
       const now = ctx.currentTime;
       const tau = 0.04;
-      nodes.highpass.frequency.setTargetAtTime(enabled ? 105 : 20, now, tau);
-      nodes.mudCut.gain.setTargetAtTime(enabled ? -3.5 : 0, now, tau);
-      nodes.presence.gain.setTargetAtTime(enabled ? 6.5 : 0, now, tau);
-      nodes.air.gain.setTargetAtTime(enabled ? 2.5 : 0, now, tau);
-      nodes.comp.threshold.setTargetAtTime(enabled ? -24 : 0, now, tau);
-      nodes.comp.ratio.setTargetAtTime(enabled ? 4 : 1, now, tau);
-      nodes.gain.gain.setTargetAtTime(enabled ? 1.22 : 1.0, now, tau);
+      nodes.highpass.frequency.setTargetAtTime(enabled ? 45 : 20, now, tau);
+      nodes.warmBass.gain.setTargetAtTime(enabled ? 2.5 : 0, now, tau);
+      nodes.mudCut.gain.setTargetAtTime(enabled ? -2.0 : 0, now, tau);
+      nodes.presence.gain.setTargetAtTime(enabled ? 5.5 : 0, now, tau);
+      nodes.detail.gain.setTargetAtTime(enabled ? 3.0 : 0, now, tau);
+      nodes.air.gain.setTargetAtTime(enabled ? 3.5 : 0, now, tau);
+      nodes.comp.threshold.setTargetAtTime(enabled ? -22 : 0, now, tau);
+      nodes.comp.ratio.setTargetAtTime(enabled ? 3.2 : 1, now, tau);
+      nodes.limiter.threshold.setTargetAtTime(enabled ? -2.5 : 0, now, tau);
+      nodes.limiter.ratio.setTargetAtTime(enabled ? 20 : 1, now, tau);
+      nodes.gain.gain.setTargetAtTime(enabled ? 1.28 : 1.0, now, tau);
     };
 
     if (dialogueBoost && connectedVideoRef.current !== vid) {
@@ -1190,38 +1398,55 @@ export default function OttPlayerPage() {
 
         const highpass = ctx.createBiquadFilter();
         highpass.type = 'highpass';
-        highpass.frequency.value = 105;
+        highpass.frequency.value = 45;
+
+        const warmBass = ctx.createBiquadFilter();
+        warmBass.type = 'lowshelf';
+        warmBass.frequency.value = 90;
 
         const mudCut = ctx.createBiquadFilter();
         mudCut.type = 'peaking';
-        mudCut.frequency.value = 260;
-        mudCut.Q.value = 1.0;
+        mudCut.frequency.value = 280;
+        mudCut.Q.value = 1.2;
 
         const presence = ctx.createBiquadFilter();
         presence.type = 'peaking';
-        presence.frequency.value = 2600;
+        presence.frequency.value = 2200;
         presence.Q.value = 0.85;
+
+        const detail = ctx.createBiquadFilter();
+        detail.type = 'peaking';
+        detail.frequency.value = 5200;
+        detail.Q.value = 0.9;
 
         const air = ctx.createBiquadFilter();
         air.type = 'highshelf';
-        air.frequency.value = 5500;
+        air.frequency.value = 10500;
 
         const comp = ctx.createDynamicsCompressor();
-        comp.knee.value = 18;
-        comp.attack.value = 0.004;
-        comp.release.value = 0.22;
+        comp.knee.value = 20;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.24;
+
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.knee.value = 0;
+        limiter.attack.value = 0.001;
+        limiter.release.value = 0.08;
 
         const gain = ctx.createGain();
 
         src.connect(highpass);
-        highpass.connect(mudCut);
+        highpass.connect(warmBass);
+        warmBass.connect(mudCut);
         mudCut.connect(presence);
-        presence.connect(air);
+        presence.connect(detail);
+        detail.connect(air);
         air.connect(comp);
-        comp.connect(gain);
+        comp.connect(limiter);
+        limiter.connect(gain);
         gain.connect(ctx.destination);
 
-        const nodes = { highpass, mudCut, presence, air, comp, gain };
+        const nodes = { highpass, warmBass, mudCut, presence, detail, air, comp, limiter, gain };
         applyBoostSettings(ctx, nodes, true);
 
         audioCtxRef.current = ctx;
@@ -1236,7 +1461,7 @@ export default function OttPlayerPage() {
         audioCtxRef.current.resume().catch(() => {});
       }
     }
-  }, [dialogueBoost, streamUrl]);
+  }, [dialogueBoost, streamUrl, isHlsMode]);
 
   // Cleanup timers & blob URLs on unmount
   useEffect(() => {
@@ -1416,12 +1641,12 @@ export default function OttPlayerPage() {
     setSelectedSubUrl('');
     setParsedCues([]);
     setCustomSubTrack(null);
-    setCurrentTime(0);
+    notifyPlaybackTime(0, 0);
     setDuration(0);
-    setBufferedEnd(0);
     setUseTransmux(false);
     setForceTranscode(false);
     setTransmuxOffset(0);
+    setHlsSessionStart(0);
     setDetectedResolution('');
     manualBufferLockRef.current = false;
     autoSwitchedSaverRef.current = false;
@@ -1627,6 +1852,7 @@ export default function OttPlayerPage() {
           videoRef.current?.play().catch(() => {});
         } else {
           setTransmuxOffset(floored);
+          setHlsSessionStart(floored);
           setUseTransmux(true);
         }
       }
@@ -1639,14 +1865,82 @@ export default function OttPlayerPage() {
     }
   }
 
+  function cancelPendingSeekTimers() {
+    if (transmuxSeekTimerRef.current) {
+      clearTimeout(transmuxSeekTimerRef.current);
+      transmuxSeekTimerRef.current = null;
+    }
+    if (nativeSeekWatchdogRef.current) {
+      clearTimeout(nativeSeekWatchdogRef.current);
+      nativeSeekWatchdogRef.current = null;
+    }
+    if (edgeWaitTimerRef.current) {
+      clearInterval(edgeWaitTimerRef.current);
+      edgeWaitTimerRef.current = null;
+    }
+  }
+
+  function startHlsAt(sec, { force = false } = {}) {
+    const floored = Math.max(0, Math.floor(sec));
+    setIsBuffering(true);
+    setTransmuxOffset(floored);
+    setHlsSessionStart(floored);
+    if (force) setForceTranscode(true);
+    setUseTransmux(true);
+  }
+
+  function tryHlsEdgeSeek(v, localTarget, target, seq) {
+    const hls = hlsRef.current;
+    const details = hls?.latestLevelDetails;
+    if (!hls || !details || !Number.isFinite(details.edge) || localTarget < 0) {
+      return 'restart';
+    }
+    const edge = details.edge;
+    if (localTarget <= edge) {
+      v.currentTime = localTarget;
+      setIsBuffering(false);
+      return 'seeked';
+    }
+    // If target is only a few seconds past the edge and FFmpeg is still producing segments, wait for it
+    if (localTarget <= edge + 10 && details.live) {
+      setIsBuffering(true);
+      const startedAt = Date.now();
+      edgeWaitTimerRef.current = setInterval(() => {
+        if (seekSeqRef.current !== seq) {
+          clearInterval(edgeWaitTimerRef.current);
+          edgeWaitTimerRef.current = null;
+          return;
+        }
+        const curHls = hlsRef.current;
+        const curDetails = curHls?.latestLevelDetails;
+        const curEdge = curDetails?.edge;
+        if (Number.isFinite(curEdge) && localTarget <= curEdge) {
+          clearInterval(edgeWaitTimerRef.current);
+          edgeWaitTimerRef.current = null;
+          if (videoRef.current) {
+            videoRef.current.currentTime = localTarget;
+          }
+          setIsBuffering(false);
+          return;
+        }
+        if (!curDetails?.live || Date.now() - startedAt > 8000) {
+          clearInterval(edgeWaitTimerRef.current);
+          edgeWaitTimerRef.current = null;
+          startHlsAt(target);
+        }
+      }, 150);
+      return 'waiting';
+    }
+    return 'restart';
+  }
+
   function scheduleTransmuxSeek(targetSec) {
-    if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
-    const floored = Math.floor(targetSec);
+    cancelPendingSeekTimers();
+    const floored = Math.max(0, Math.floor(targetSec));
     setIsBuffering(true);
     transmuxSeekTimerRef.current = setTimeout(() => {
-      setTransmuxOffset(floored);
-      setUseTransmux(true);
-    }, 420);
+      startHlsAt(floored);
+    }, 320);
   }
 
   function lockVisualSeekTime(targetSec) {
@@ -1684,6 +1978,8 @@ export default function OttPlayerPage() {
 
   function seekBy(seconds) {
     lastUserSeekAtRef.current = Date.now();
+    const seq = ++seekSeqRef.current;
+    cancelPendingSeekTimers();
     const v = videoRef.current;
     if (!v || Number.isNaN(v.currentTime)) return;
     const totalDur = getEffectiveDuration();
@@ -1696,17 +1992,19 @@ export default function OttPlayerPage() {
     lastIntendedSeekRef.current = { time: target, at: Date.now() };
     lockVisualSeekTime(target);
 
-    // 1) If target is already in browser's RAM buffer, seek instantly in 0ms!
+    // 1) If target is already in browser's RAM buffer or current HLS playlist edge, seek in 0ms!
     const localTarget = useTransmux ? target - transmuxOffset : target;
     if (localTarget >= 0 && isTimeInVideoBuffer(v, localTarget)) {
-      if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
       v.currentTime = localTarget;
+    } else if (useTransmux && tryHlsEdgeSeek(v, localTarget, target, seq) !== 'restart') {
+      // Handled via HLS edge seek or waiting for upcoming segment
     } else if (useSeekCache && !cacheStatus?.done) {
       const limitSec = getCacheBufferedLimitSec(totalDur);
       if (target > limitSec) {
-        if (transmuxSeekTimerRef.current) clearTimeout(transmuxSeekTimerRef.current);
         transmuxSeekTimerRef.current = setTimeout(() => {
-          seekAheadInCache(target, totalDur);
+          if (seekSeqRef.current === seq) {
+            seekAheadInCache(target, totalDur);
+          }
         }, 260);
       } else {
         scheduleTransmuxSeek(target);
@@ -1717,14 +2015,12 @@ export default function OttPlayerPage() {
       pendingRestoreTimeRef.current = target;
     } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
-      if (nativeSeekWatchdogRef.current) clearTimeout(nativeSeekWatchdogRef.current);
       nativeSeekWatchdogRef.current = setTimeout(() => {
+        if (seekSeqRef.current !== seq) return;
         const cur = videoRef.current;
         if (!cur || useTransmux) return;
         if (Math.abs((cur.currentTime || 0) - target) > 8) {
-          setIsBuffering(true);
-          setTransmuxOffset(Math.floor(target));
-          setUseTransmux(true);
+          startHlsAt(target);
         }
       }, 3000);
     } else {
@@ -2006,6 +2302,8 @@ export default function OttPlayerPage() {
 
   function applySeekToTime(target, deltaLabel = 'Seek') {
     lastUserSeekAtRef.current = Date.now();
+    const seq = ++seekSeqRef.current;
+    cancelPendingSeekTimers();
     const v = videoRef.current;
     if (!v) return;
     const totalDur = getEffectiveDuration();
@@ -2015,23 +2313,22 @@ export default function OttPlayerPage() {
 
     if (localTarget >= 0 && isTimeInVideoBuffer(v, localTarget)) {
       v.currentTime = localTarget;
+    } else if (useTransmux && tryHlsEdgeSeek(v, localTarget, target, seq) !== 'restart') {
+      // Handled via HLS edge seek or waiting for upcoming segment
     } else if (useSeekCache && !cacheStatus?.done) {
       const limitSec = getCacheBufferedLimitSec(totalDur);
       if (target > limitSec) {
         seekAheadInCache(target, totalDur);
       } else {
         const floored = Math.floor(target);
-        if (floored !== Math.floor(transmuxOffset) || !useTransmux) {
-          setIsBuffering(true);
-          setTransmuxOffset(floored);
-          setUseTransmux(true);
+        if (floored !== Math.floor(hlsSessionStart) || !useTransmux) {
+          startHlsAt(floored);
         }
       }
     } else if (useTransmux) {
       const floored = Math.floor(target);
-      if (floored !== Math.floor(transmuxOffset)) {
-        setIsBuffering(true);
-        setTransmuxOffset(floored);
+      if (floored !== Math.floor(hlsSessionStart)) {
+        startHlsAt(floored);
       } else {
         v.currentTime = Math.max(0, target - transmuxOffset);
       }
@@ -2039,21 +2336,16 @@ export default function OttPlayerPage() {
       pendingRestoreTimeRef.current = target;
     } else if (canVideoSeekNatively(v, target)) {
       v.currentTime = target;
-      if (nativeSeekWatchdogRef.current) clearTimeout(nativeSeekWatchdogRef.current);
       nativeSeekWatchdogRef.current = setTimeout(() => {
+        if (seekSeqRef.current !== seq) return;
         const cur = videoRef.current;
         if (!cur || useTransmux) return;
         if (Math.abs((cur.currentTime || 0) - target) > 8) {
-          setIsBuffering(true);
-          setTransmuxOffset(Math.floor(target));
-          setUseTransmux(true);
+          startHlsAt(target);
         }
       }, 3000);
     } else {
-      const floored = Math.floor(target);
-      setIsBuffering(true);
-      setTransmuxOffset(floored);
-      setUseTransmux(true);
+      startHlsAt(target);
     }
     triggerSeekOverlay(target, deltaLabel);
     wakeControls();
@@ -2092,6 +2384,12 @@ export default function OttPlayerPage() {
     if (e.pointerType !== 'mouse') {
       setHoverSeek(null);
     }
+  }
+
+  function handleSeekPointerCancel() {
+    isScrubbingRef.current = false;
+    setIsScrubbing(false);
+    setHoverSeek(null);
   }
 
   const showLiveBadge = useCallback((prefix, value) => {
@@ -2223,6 +2521,38 @@ export default function OttPlayerPage() {
     setActiveMenu(null);
   }
 
+  function advancePlaybackModeFallback(curPos = 0) {
+    failedModesRef.current.add(playbackMode);
+    const nextMode = PLAYBACK_MODES.find((m) => !failedModesRef.current.has(m));
+    if (!nextMode) return false;
+    const floored = Math.max(0, Math.floor(curPos));
+    const vCodec = (probedInfo?.video?.codec || '').toUpperCase();
+    const isFmp4 = ['HEVC', 'H265', 'AV1', 'AV01', 'VP9'].includes(vCodec);
+    const isHdr =
+      probedInfo?.video?.colorTransfer === 'smpte2084' ||
+      probedInfo?.video?.colorTransfer === 'arib-std-b67';
+    setPlaybackMode(nextMode);
+    setHlsOptions({
+      copyAudio: nextMode === 'remux',
+      fmp4: nextMode !== 'full_transcode' && isFmp4,
+      videoCodec: vCodec,
+      isHdr,
+    });
+    setIsBuffering(true);
+    setTransmuxOffset(floored);
+    setHlsSessionStart(floored);
+    setForceTranscode(nextMode === 'full_transcode');
+    setUseTransmux(nextMode !== 'direct');
+    showToast(
+      nextMode === 'full_transcode'
+        ? 'Converting video codec (Live H.264)...'
+        : nextMode === 'audio_transcode'
+        ? 'Transcoding audio stream...'
+        : 'Optimizing stream container...'
+    );
+    return true;
+  }
+
   function selectAudioTrack(track) {
     if (track.index === selectedAudioIdx && (useTransmux || track.index === 0)) {
       setActiveMenu(null);
@@ -2232,22 +2562,33 @@ export default function OttPlayerPage() {
     const currentPos = v ? (useTransmux ? transmuxOffset + v.currentTime : v.currentTime) : 0;
     setIsBuffering(true);
     setSelectedAudioIdx(track.index);
-    const trackCodec = (track.codec || '').toUpperCase();
-    const vCodec = (probedInfo?.video?.codec || '').toUpperCase();
-    const needsAudioTransmux =
-      track.index !== 0 ||
-      useSeekCache ||
-      ['EAC3', 'AC3', 'DTS', 'DCA', 'TRUEHD', 'MLP', 'WMAV2', 'WMAPRO'].includes(trackCodec);
-    if (!needsAudioTransmux) {
+    const decision = choosePlaybackMode({
+      probedData: probedInfo,
+      mediaInfo,
+      audioIndex: track.index,
+      videoEl: v,
+      useSeekCache,
+      failedModes: failedModesRef.current,
+    });
+    setPlaybackMode(decision.mode);
+    setHlsOptions({
+      copyAudio: decision.copyAudio,
+      fmp4: decision.fmp4,
+      videoCodec: decision.videoCodec,
+      isHdr: decision.isHdr,
+    });
+    if (decision.mode === 'direct') {
       pendingRestoreTimeRef.current = currentPos;
       setTransmuxOffset(0);
+      setHlsSessionStart(0);
+      setForceTranscode(false);
       setUseTransmux(false);
     } else {
       pendingRestoreTimeRef.current = 0;
-      setTransmuxOffset(currentPos);
-      if (['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec)) {
-        setForceTranscode(true);
-      }
+      const floored = Math.max(0, Math.floor(currentPos));
+      setTransmuxOffset(floored);
+      setHlsSessionStart(floored);
+      setForceTranscode(decision.mode === 'full_transcode');
       setUseTransmux(true);
     }
     showLiveBadge('AUD', track.code || track.label);
@@ -2369,16 +2710,16 @@ export default function OttPlayerPage() {
     lastIntendedSeekRef.current = { time: 0, at: 0 };
     seekingCacheRef.current = false;
     setIsBuffering(true);
-    setCurrentTime(0);
+    notifyPlaybackTime(0, 0);
     setDuration(0);
     knownDurationRef.current = 0;
-    setBufferedEnd(0);
     setSelectedSubUrl('');
     setParsedCues([]);
     setSelectedAudioIdx(0);
     setUseTransmux(false);
     setForceTranscode(false);
     setTransmuxOffset(0);
+    setHlsSessionStart(0);
     setDetectedResolution('');
     setActiveIndex(idx);
   }
@@ -2450,6 +2791,9 @@ export default function OttPlayerPage() {
       objectFit = activeRatio ? 'fill' : 'contain';
     }
 
+    const isSafariOnly =
+      typeof navigator !== 'undefined' &&
+      /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
     return {
       frameStyle: fStyle,
       videoStyle: {
@@ -2457,9 +2801,14 @@ export default function OttPlayerPage() {
         height: '100%',
         objectFit,
         transform,
+        filter: enhanceVideo
+          ? isSafariOnly
+            ? 'contrast(1.10) saturate(1.18) brightness(1.03)'
+            : 'url(#ott-video-enhance) contrast(1.10) saturate(1.18) brightness(1.03)'
+          : undefined,
       },
     };
-  }, [screenFit, aspectRatio, cropRatio]);
+  }, [screenFit, aspectRatio, cropRatio, enhanceVideo]);
 
   const subFontFamilyCss = useMemo(() => {
     switch (subFont) {
@@ -2742,30 +3091,16 @@ export default function OttPlayerPage() {
           : ''
       }`;
 
-  const displayTime = useTransmux ? transmuxOffset + currentTime : currentTime;
-  const visualTime =
-    isScrubbing && hoverSeek
-      ? hoverSeek.time
-      : pendingVisualTime !== null
-      ? pendingVisualTime
-      : displayTime;
   const totalDuration = Math.max(
     probedInfo?.duration || 0,
     knownDurationRef.current,
     !useTransmux && duration && Number.isFinite(duration) ? duration : 0
   );
-  const playedPct = totalDuration > 0 ? Math.min(100, (visualTime / totalDuration) * 100) : 0;
-  const bufferPct =
-    totalDuration > 0 && (isHlsMode || !cacheStatus?.totalBytes)
-      ? Math.min(100, ((useTransmux ? transmuxOffset + bufferedEnd : bufferedEnd) / totalDuration) * 100)
-      : cacheStatus?.totalBytes > 0
-      ? Math.min(100, (cacheStatus.downloadedBytes / cacheStatus.totalBytes) * 100)
-      : 0;
 
   const seekPillPct =
     seekOverlay && totalDuration > 0
       ? Math.min(100, (seekOverlay.time / totalDuration) * 100)
-      : playedPct;
+      : 0;
 
   const realResolution =
     detectedResolution ||
@@ -2780,11 +3115,6 @@ export default function OttPlayerPage() {
       : 0;
   const realBitrateMbps = rawBitrate > 0 ? (rawBitrate / 1_000_000).toFixed(1) : null;
 
-  const activeCueText =
-    subtitleEnabled && parsedCues.length > 0
-      ? findCueAtTime(parsedCues, displayTime)
-      : '';
-
   return (
     <div
       ref={stageRef}
@@ -2797,6 +3127,22 @@ export default function OttPlayerPage() {
         if (activeMenu) setActiveMenu(null);
       }}
     >
+      <svg
+        width="0"
+        height="0"
+        style={{ position: 'absolute', pointerEvents: 'none' }}
+        aria-hidden="true"
+      >
+        <defs>
+          <filter id="ott-video-enhance" colorInterpolationFilters="sRGB">
+            <feConvolveMatrix
+              order="3"
+              kernelMatrix="0 -0.22 0 -0.22 1.88 -0.22 0 -0.22 0"
+              preserveAlpha="true"
+            />
+          </filter>
+        </defs>
+      </svg>
       <div
         className="ott-video-box"
         onPointerDown={handleVideoPointerDown}
@@ -2852,9 +3198,7 @@ export default function OttPlayerPage() {
                 pendingVisualTime !== null &&
                 Math.abs(nowPos - pendingVisualTime) > 12
               ) {
-                setIsBuffering(true);
-                setTransmuxOffset(Math.floor(pendingVisualTime));
-                setUseTransmux(true);
+                startHlsAt(pendingVisualTime);
                 return;
               }
               setIsBuffering(false);
@@ -2890,7 +3234,6 @@ export default function OttPlayerPage() {
             }}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
-              setCurrentTime(v.currentTime);
               if (!seekingCacheRef.current && isBuffering && v.readyState >= 3 && !v.paused) {
                 setIsBuffering(false);
               }
@@ -2900,12 +3243,24 @@ export default function OttPlayerPage() {
                   clearVisualSeekTime();
                 }
               }
+              let nextBufEnd = playbackTimeRef.current.bufferedEnd;
               if (v.buffered.length > 0) {
-                const endSec = v.buffered.end(v.buffered.length - 1);
-                if (Math.abs(endSec - bufferedEnd) >= 0.8 || endSec === 0) {
-                  setBufferedEnd(endSec);
+                let matchedEnd = null;
+                for (let i = 0; i < v.buffered.length; i++) {
+                  if (
+                    v.currentTime >= v.buffered.start(i) - 0.5 &&
+                    v.currentTime <= v.buffered.end(i) + 0.5
+                  ) {
+                    matchedEnd = v.buffered.end(i);
+                    break;
+                  }
+                }
+                const endSec = matchedEnd !== null ? matchedEnd : v.currentTime;
+                if (Math.abs(endSec - nextBufEnd) >= 0.4 || endSec === 0) {
+                  nextBufEnd = endSec;
                 }
               }
+              notifyPlaybackTime(v.currentTime, nextBufEnd);
               if (!sessionBrightThumbRef.current && v.currentTime > 12) {
                 persistProgressAndThumb(true);
               }
@@ -2950,58 +3305,40 @@ export default function OttPlayerPage() {
                 }, 450);
                 return;
               }
-              if ((errCode === 3 || errCode === 4) && !useTransmux && !forceTranscode) {
-                const vCodec = (probedInfo?.video?.codec || '').toUpperCase();
-                setIsBuffering(true);
-                setTransmuxOffset(Math.floor(v?.currentTime || 0));
-                if (['VP8', 'VP9', 'AV1', 'AV01'].includes(vCodec)) {
-                  setForceTranscode(true);
-                  setUseTransmux(true);
-                  showToast('Converting video codec (Live H.264)...');
-                } else {
-                  setUseTransmux(true);
-                  showToast('Optimizing stream container...');
+              if (errCode === 3 || errCode === 4) {
+                const curPos = useTransmux
+                  ? transmuxOffsetRef.current + (v?.currentTime || 0)
+                  : v?.currentTime || 0;
+                if (advancePlaybackModeFallback(curPos)) {
+                  return;
                 }
-                return;
-              }
-              if (!forceTranscode && (errCode === 3 || errCode === 4)) {
-                setIsBuffering(true);
-                setForceTranscode(true);
-                setUseTransmux(true);
-                showToast('Converting video codec (Live H.264)...');
-                return;
               }
               setIsBuffering(false);
-              if (useTransmux && !forceTranscode) {
-                setUseTransmux(false);
-                setSelectedAudioIdx(0);
-                showToast('Audio transmux failed — switched back to original track');
-              } else {
-                showToast(
-                  'Unsupported browser codec — use Download → Share to copy the VLC stream URL.'
-                );
-              }
+              showToast(
+                'Unsupported browser codec — use Download → Share to copy the VLC stream URL.'
+              );
             }}
           />
         </div>
       </div>
 
       {/* Synced Custom Subtitle Overlay */}
-      {subtitleEnabled && activeCueText && (
-        <div
-          className="ott-subtitle-overlay"
-          style={{
-            bottom: `${11 + subFromBottom}%`,
-            fontFamily: subFontFamilyCss,
-            fontSize: `${Math.round((subFontSize / 100) * 19)}px`,
-            background: `rgba(0, 0, 0, ${subBgOpacity / 100})`,
-            color: '#fff',
-            textShadow: `0 0 ${subShadowBlur}px rgba(0,0,0,0.95), 0 0 ${subOutlineWidth}px #000, 0 1px ${subOutlineWidth}px #000`,
-          }}
-        >
-          {activeCueText}
-        </div>
-      )}
+      <SubtitleOverlay
+        store={playbackTimeStore}
+        subtitleEnabled={subtitleEnabled}
+        parsedCues={parsedCues}
+        useTransmux={useTransmux}
+        transmuxOffset={transmuxOffset}
+        findCueAtTime={findCueAtTime}
+        style={{
+          bottom: `${11 + subFromBottom}%`,
+          fontFamily: subFontFamilyCss,
+          fontSize: `${Math.round((subFontSize / 100) * 19)}px`,
+          background: `rgba(0, 0, 0, ${subBgOpacity / 100})`,
+          color: '#fff',
+          textShadow: `0 0 ${subShadowBlur}px rgba(0,0,0,0.95), 0 0 ${subOutlineWidth}px #000, 0 1px ${subOutlineWidth}px #000`,
+        }}
+      />
 
       {/* Gradients */}
       <div className={`ott-grad-top ${controlsVisible ? '' : 'ott-hidden'}`} />
@@ -3466,8 +3803,8 @@ export default function OttPlayerPage() {
         </div>
       )}
 
-      {/* Buffering Spinner + Loading... OR Center Play/Pause */}
-      {isBuffering ? (
+      {/* Buffering Spinner (shown after 200ms) OR Center Play/Pause */}
+      {showSpinner ? (
         <div className="ott-loader-wrap">
           <div className="ott-spinner" />
           <div className="ott-loading-text">
@@ -3559,42 +3896,37 @@ export default function OttPlayerPage() {
           </div>
         </div>
 
-        <div className="ott-time-row">
-          <span>{formatTime(visualTime)}</span>
-          <span>{formatTime(totalDuration)}</span>
-        </div>
+        <TimeDisplay
+          store={playbackTimeStore}
+          isScrubbing={isScrubbing}
+          hoverSeek={hoverSeek}
+          pendingVisualTime={pendingVisualTime}
+          useTransmux={useTransmux}
+          transmuxOffset={transmuxOffset}
+          totalDuration={totalDuration}
+          formatTime={formatTime}
+        />
 
-        <div
-          ref={seekBarRef}
-          className="ott-seek-wrap"
-          onPointerDown={handleSeekPointerDown}
-          onPointerMove={handleSeekPointerMove}
-          onPointerUp={handleSeekPointerUp}
-          onPointerCancel={handleSeekPointerUp}
+        <SeekBar
+          store={playbackTimeStore}
+          seekBarRef={seekBarRef}
+          handleSeekPointerDown={handleSeekPointerDown}
+          handleSeekPointerMove={handleSeekPointerMove}
+          handleSeekPointerUp={handleSeekPointerUp}
+          handleSeekPointerCancel={handleSeekPointerCancel}
           onPointerLeave={() => {
             if (!isScrubbing) setHoverSeek(null);
           }}
-        >
-          {hoverSeek && (
-            <div className="ott-seek-tooltip" style={{ left: `${hoverSeek.pct}%` }}>
-              {formatTime(hoverSeek.time)}
-            </div>
-          )}
-          <div className="ott-seek-track">
-            <div className="ott-seek-buffer" style={{ width: `${bufferPct}%` }} />
-            <div
-              className="ott-seek-played"
-              style={{ width: `${isScrubbing && hoverSeek ? hoverSeek.pct : playedPct}%` }}
-            />
-            <div
-              className="ott-seek-thumb"
-              style={{
-                left: `${isScrubbing && hoverSeek ? hoverSeek.pct : playedPct}%`,
-                opacity: isScrubbing ? 1 : undefined,
-              }}
-            />
-          </div>
-        </div>
+          hoverSeek={hoverSeek}
+          isScrubbing={isScrubbing}
+          pendingVisualTime={pendingVisualTime}
+          useTransmux={useTransmux}
+          transmuxOffset={transmuxOffset}
+          totalDuration={totalDuration}
+          isHlsMode={isHlsMode}
+          cacheStatus={cacheStatus}
+          formatTime={formatTime}
+        />
 
         <div className="ott-controls">
           <div className="ott-ctrl-left">
@@ -3923,6 +4255,21 @@ export default function OttPlayerPage() {
               <IconClose />
             </button>
           </div>
+          <button
+            type="button"
+            className={`pop-item ${enhanceVideo ? 'active' : ''}`}
+            onClick={() => {
+              const next = !enhanceVideo;
+              setEnhanceVideo(next);
+              showLiveBadge('VID', next ? 'Enhance ON' : 'Enhance OFF');
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <IconScreen />
+              <span>Enhance Video</span>
+            </span>
+            <span className="pop-item-right">{enhanceVideo ? 'ON' : 'OFF'}</span>
+          </button>
           <div className="pop-section">
             <span className="pop-label">Display</span>
             <div className="seg-group">
@@ -4053,8 +4400,7 @@ export default function OttPlayerPage() {
                     {!subtitleEnabled || !activeSubTrack ? '✓' : ''}
                   </span>
                 </button>
-                {availableSubTracks.length > 0 ? (
-                  availableSubTracks.map((tr) => (
+                {availableSubTracks.map((tr) => (
                     <button
                       key={tr.url}
                       type="button"
@@ -4064,7 +4410,10 @@ export default function OttPlayerPage() {
                           : ''
                       }`}
                       onClick={() => {
-                        const jumpStart = displayTime > 15 ? Math.max(0, Math.floor(displayTime) - 5) : 0;
+                        const curPos = useTransmux
+                          ? transmuxOffset + playbackTimeRef.current.currentTime
+                          : playbackTimeRef.current.currentTime;
+                        const jumpStart = curPos > 15 ? Math.max(0, Math.floor(curPos) - 5) : 0;
                         const finalUrl =
                           tr.url.startsWith('/api/extract-sub') && jumpStart > 0
                             ? `${tr.url}&start=${jumpStart}`
@@ -4092,8 +4441,8 @@ export default function OttPlayerPage() {
                           : ''}
                       </span>
                     </button>
-                  ))
-                ) : (
+                  ))}
+                {availableSubTracks.length === 0 && unsupportedSubTracks.length === 0 && (
                   <div
                     className="pop-item"
                     style={{ color: 'var(--muted)', cursor: 'default', fontSize: 12 }}
@@ -4101,6 +4450,28 @@ export default function OttPlayerPage() {
                     <span>No external .srt/.vtt (MKV embedded subs require VLC)</span>
                   </div>
                 )}
+                {unsupportedSubTracks.map((u) => (
+                  <div
+                    key={u.key}
+                    className="pop-item"
+                    style={{ opacity: 0.45, cursor: 'not-allowed' }}
+                    title="Image-based subtitles (PGS/VobSub) are not supported"
+                  >
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        maxWidth: 165,
+                      }}
+                    >
+                      {u.name}
+                    </span>
+                    <span className="pop-item-right" style={{ fontSize: 10 }}>
+                      Unsupported
+                    </span>
+                  </div>
+                ))}
               </div>
 
               <input
@@ -4307,7 +4678,11 @@ export default function OttPlayerPage() {
                 const tvEp = seriesMeta.map[`${item.meta.seasonNum}:${item.meta.epNumber}`];
                 const thumbSrc = tvEp?.image || epFrameThumbs[item.globalIndex] || '';
                 const savedEp = epProgress[item.globalIndex];
-                const epTime = isActive ? visualTime : savedEp?.lastTime || 0;
+                const epTime = isActive
+                  ? useTransmux
+                    ? transmuxOffset + playbackTimeRef.current.currentTime
+                    : playbackTimeRef.current.currentTime
+                  : savedEp?.lastTime || 0;
                 const realDurSec = isActive
                   ? totalDuration || savedEp?.duration || 0
                   : savedEp?.duration || 0;

@@ -1,3 +1,6 @@
+import net from 'node:net';
+import dns from 'node:dns/promises';
+
 const VIDEO_EXTS = new Set([
   '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.mts',
   '.flv', '.f4v', '.wmv', '.asf', '.3gp', '.mpg', '.mpeg', '.vob', '.ogv',
@@ -9,6 +12,37 @@ const AUDIO_EXTS = new Set([
 ]);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
+function isPrivateIpAddress(ip) {
+  if (!ip) return true;
+  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (clean.startsWith('::ffff:')) {
+    return isPrivateIpAddress(clean.slice(7));
+  }
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true; // ULA
+    if (clean.startsWith('fe80:') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) return true; // link-local
+    return false;
+  }
+  return false;
+}
+
+function isLocalDevAllowed() {
+  return process.env.ALLOW_LOCAL_TEST_MEDIA === '1';
+}
+
 export function validateHttpUrl(rawUrl) {
   let parsed;
   try {
@@ -19,7 +53,41 @@ export function validateHttpUrl(rawUrl) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only http and https URLs are supported');
   }
+  const host = (parsed.hostname || '').toLowerCase();
+  if (!host) {
+    throw new Error('Invalid URL hostname');
+  }
+  if (!isLocalDevAllowed()) {
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      isPrivateIpAddress(host)
+    ) {
+      throw new Error('Localhost and private network URLs are blocked');
+    }
+  }
   return parsed.toString();
+}
+
+export async function validateSafeExternalUrl(rawUrl) {
+  const url = validateHttpUrl(rawUrl);
+  if (isLocalDevAllowed()) return url;
+  const parsed = new URL(url);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!net.isIP(host)) {
+    try {
+      const addrs = await dns.lookup(host, { all: true });
+      for (const a of addrs) {
+        if (isPrivateIpAddress(a.address)) {
+          throw new Error('URL resolves to a blocked private or local IP address');
+        }
+      }
+    } catch (err) {
+      if (err?.message?.includes('blocked')) throw err;
+    }
+  }
+  return url;
 }
 
 export function getExtension(filename = '') {
@@ -119,9 +187,24 @@ export async function fetchWithRetry(url, init = {}, retries = 1) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      return await fetch(url, init);
+      let currentUrl = await validateSafeExternalUrl(url);
+      for (let hop = 0; hop < 6; hop++) {
+        const res = await fetch(currentUrl, { ...init, redirect: 'manual' });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          if (res.body) await res.body.cancel().catch(() => {});
+          if (!loc) return res;
+          currentUrl = await validateSafeExternalUrl(new URL(loc, currentUrl).toString());
+          continue;
+        }
+        return res;
+      }
+      throw new Error('Too many redirects');
     } catch (err) {
       lastErr = err;
+      if (err?.message?.includes('blocked') || err?.message?.includes('Invalid URL')) {
+        throw err;
+      }
       if (init?.signal?.aborted || attempt === retries) break;
       await new Promise((r) => setTimeout(r, 350));
     }
@@ -151,8 +234,11 @@ export async function fetchRangeBuffer(url, start, end) {
       if (res.body) await res.body.cancel().catch(() => {});
       throw new Error('Remote server ignored byte-range request (returned HTTP 200 instead of 206).');
     }
-    if ([400, 401, 403, 404, 410].includes(res.status)) {
-      throw new Error(`Link expired (HTTP ${res.status}). Please provide a new link.`);
+    if (res.status === 403) {
+      throw new Error('Access denied (HTTP 403). The link may have expired or requires authentication.');
+    }
+    if ([400, 401, 404, 410].includes(res.status)) {
+      throw new Error(`Link expired or not found (HTTP ${res.status}). Please provide a new link.`);
     }
     throw new Error(`Remote server returned HTTP ${res.status} for byte range ${start}-${end}`);
   }
@@ -162,7 +248,7 @@ export async function fetchRangeBuffer(url, start, end) {
 }
 
 export async function inspectRemoteUrl(rawUrl) {
-  const url = validateHttpUrl(rawUrl);
+  const url = await validateSafeExternalUrl(rawUrl);
 
   let size = null;
   let contentType = '';
@@ -170,12 +256,11 @@ export async function inspectRemoteUrl(rawUrl) {
   let filename = '';
 
   try {
-    const headRes = await fetch(url, {
+    const headRes = await fetchWithRetry(url, {
       method: 'HEAD',
-      redirect: 'follow',
       signal: AbortSignal.timeout(12000),
       headers: { 'User-Agent': BROWSER_UA },
-    });
+    }, 0);
     if (headRes.ok) {
       const len = headRes.headers.get('content-length');
       if (len && /^\d+$/.test(len)) size = Number(len);
@@ -221,8 +306,11 @@ export async function inspectRemoteUrl(rawUrl) {
     }
 
     if (!probeRes.ok && probeRes.status !== 206) {
-      if ([400, 401, 403, 404, 410].includes(probeRes.status)) {
-        throw new Error(`Link expired (HTTP ${probeRes.status}). Please provide a new link.`);
+      if (probeRes.status === 403) {
+        throw new Error('Access denied (HTTP 403). The link may have expired or requires authentication.');
+      }
+      if ([400, 401, 404, 410].includes(probeRes.status)) {
+        throw new Error(`Link expired or not found (HTTP ${probeRes.status}). Please provide a new link.`);
       }
       throw new Error(`Cannot access URL (HTTP ${probeRes.status})`);
     }
@@ -288,11 +376,32 @@ export async function inspectRemoteUrl(rawUrl) {
       buf[6] === 0x79 &&
       buf[7] === 0x70;
 
+    const headSample = buf.toString('utf8', 0, Math.min(buf.length, 16)).trimStart().toLowerCase();
+    const isHtmlMagic =
+      headSample.startsWith('<!doc') ||
+      headSample.startsWith('<html') ||
+      headSample.startsWith('<?xml');
+
+    if (contentType.includes('text/html') || isHtmlMagic) {
+      throw new Error('This URL points to an HTML webpage instead of a direct video or .zip file.');
+    }
     if (isRarMagic) {
-      throw new Error('Ye .rar archive hai (.zip nahi). .rar ko bina download kiye stream nahi kiya ja sakta.');
+      throw new Error('Unsupported archive format (.rar). Only .zip archives and direct video/HLS links are supported.');
     }
     if (is7zMagic) {
-      throw new Error('Ye .7z archive hai (.zip nahi). .7z ko bina download kiye stream nahi kiya ja sakta.');
+      throw new Error('Unsupported archive format (.7z). Only .zip archives and direct video/HLS links are supported.');
+    }
+    if (
+      contentType &&
+      !contentType.includes('octet-stream') &&
+      !contentType.startsWith('video/') &&
+      !contentType.startsWith('audio/') &&
+      !contentType.includes('zip') &&
+      !contentType.includes('mpegurl') &&
+      !contentType.includes('matroska') &&
+      !headKindKnown
+    ) {
+      throw new Error(`Unsupported format (${contentType}). Please provide a direct video, HLS (.m3u8), or .zip link.`);
     }
     if (isZipMagic && !contentType.includes('zip')) {
       contentType = 'application/zip';

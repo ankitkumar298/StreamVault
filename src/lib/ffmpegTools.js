@@ -147,6 +147,9 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
         codec: (s.codec_name || '').toUpperCase(),
         pixFmt: (s.pix_fmt || '').toLowerCase(),
         profile: (s.profile || '').toLowerCase(),
+        level: typeof s.level === 'number' ? s.level : null,
+        colorTransfer: (s.color_transfer || '').toLowerCase(),
+        colorPrimaries: (s.color_primaries || '').toLowerCase(),
         width: s.width || 0,
         height: s.height || 0,
         bitrate: Number(s.bit_rate || formatBitrate || 0),
@@ -159,6 +162,8 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
         index: audioIdx,
         streamIndex: s.index,
         codec: (s.codec_name || '').toUpperCase(),
+        profile: (s.profile || '').toLowerCase(),
+        sampleRate: Number(s.sample_rate || 0),
         channels: s.channels || 2,
         language: langName || 'Audio',
         code: (langCode || `A${audioIdx + 1}`).toUpperCase(),
@@ -182,5 +187,68 @@ export async function probeMediaTracks(inputUrl, forceNonSeekable = false) {
     }
   }
 
-  return { duration, video, audioTracks, subtitleTracks };
+  const container = (data.format?.format_name || '').toLowerCase();
+  return { duration, container, video, audioTracks, subtitleTracks };
+}
+
+export async function detectWorkingEncoder(ffmpegPath) {
+  if (globalThis.__streamVaultHwEncoder) {
+    return globalThis.__streamVaultHwEncoder;
+  }
+  const candidates =
+    process.platform === 'darwin'
+      ? ['h264_videotoolbox', 'libx264']
+      : ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'];
+
+  for (const enc of candidates) {
+    if (enc === 'libx264') {
+      globalThis.__streamVaultHwEncoder = 'libx264';
+      return 'libx264';
+    }
+    try {
+      await execFileAsync(
+        ffmpegPath,
+        [
+          '-v',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=black:s=256x144:d=0.1',
+          '-frames:v',
+          '1',
+          '-c:v',
+          enc,
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 4000 }
+      );
+      globalThis.__streamVaultHwEncoder = enc;
+      return enc;
+    } catch {
+      // try next encoder
+    }
+  }
+  globalThis.__streamVaultHwEncoder = 'libx264';
+  return 'libx264';
+}
+
+export async function detectTonemapSupport(ffmpegPath) {
+  if (typeof globalThis.__streamVaultTonemap === 'boolean') {
+    return globalThis.__streamVaultTonemap;
+  }
+  try {
+    const { stdout } = await execFileAsync(ffmpegPath, ['-v', 'error', '-filters'], {
+      timeout: 4000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const supported = stdout.includes('tonemap') && stdout.includes('zscale');
+    globalThis.__streamVaultTonemap = supported;
+    return supported;
+  } catch {
+    globalThis.__streamVaultTonemap = false;
+    return false;
+  }
 }
