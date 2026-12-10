@@ -59,11 +59,14 @@ export async function startHlsSession({
   await fs.promises.mkdir(dir, { recursive: true });
 
   const { ffmpegPath } = getFfmpegBinaries();
+  const effectiveLocalUrl = isCacheStream
+    ? localUrl
+    : `${localUrl}${localUrl.includes('?') ? '&' : '?'}hls=1`;
   const args = [
     '-v',
     'error',
     '-rw_timeout',
-    '35000000',
+    '45000000',
     '-probesize',
     '1000000',
     '-analyzeduration',
@@ -71,11 +74,11 @@ export async function startHlsSession({
     '-readrate',
     mode === 'saver' ? '1.05' : '1.35',
     '-readrate_initial_burst',
-    mode === 'saver' ? '10' : '25',
+    mode === 'saver' ? '18' : '45',
   ];
 
   if (isCacheStream) {
-    args.push('-seekable', '0', '-i', localUrl);
+    args.push('-seekable', '0', '-i', effectiveLocalUrl);
     if (start > 0) {
       args.push('-ss', String(start));
     }
@@ -84,7 +87,7 @@ export async function startHlsSession({
     if (start > 0) {
       args.push('-noaccurate_seek', '-ss', String(start));
     }
-    args.push('-i', localUrl);
+    args.push('-i', effectiveLocalUrl);
   }
 
   args.push(
@@ -118,8 +121,10 @@ export async function startHlsSession({
     '192k',
     '-f',
     'hls',
+    '-hls_init_time',
+    '1',
     '-hls_time',
-    '2',
+    '3',
     '-hls_list_size',
     '0',
     '-hls_flags',
@@ -164,7 +169,7 @@ export async function startHlsSession({
   // Wait until index.m3u8 & first segment are ready (typically ~0.6s-1.5s)
   const playlistPath = path.join(dir, 'index.m3u8');
   const seg0Path = path.join(dir, 'seg_00000.ts');
-  const deadline = Date.now() + 35000;
+  const deadline = Date.now() + 60000;
 
   while (Date.now() < deadline) {
     if (signal?.aborted || !sessions.has(sessionId)) {

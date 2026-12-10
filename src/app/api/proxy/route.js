@@ -88,7 +88,12 @@ export async function GET(request) {
     const advanceBuffer = searchParams.get('noAdvance') !== '1';
     const asDownload = searchParams.get('download') === '1';
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
-    const chunkCap = mode === 'saver' ? 1024 * 1024 : 3 * 1024 * 1024;
+    const isHlsChunk = searchParams.get('hls') === '1';
+    const chunkCap = isHlsChunk
+      ? 12 * 1024 * 1024
+      : mode === 'saver'
+      ? 1024 * 1024
+      : 3 * 1024 * 1024;
 
     if (!rawUrl) {
       return new Response('Missing url parameter', { status: 400 });

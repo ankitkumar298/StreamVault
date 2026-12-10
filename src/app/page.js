@@ -301,6 +301,7 @@ export default function OttPlayerPage() {
   const subStartSecRef = useRef(0);
   const netRetryRef = useRef(0);
   const epFrameThumbsRef = useRef({});
+  const pushedPlayerHistoryRef = useRef(false);
   const drawerElRef = useRef(null);
   const drawerDragRef = useRef({
     active: false,
@@ -686,20 +687,37 @@ export default function OttPlayerPage() {
     };
   }, [subtitleEnabled, activeSubTrack]);
 
-  // Auto-play directly when opened with ?url=... (e.g. from Share link or QR scan)
+  // Auto-play directly from ?url=... OR restore active session across page refresh
   useEffect(() => {
     if (autoLoadedQueryRef.current) return;
     autoLoadedQueryRef.current = true;
     const params = new URLSearchParams(window.location.search);
     const sharedUrl = (params.get('url') || '').trim();
-    if (!sharedUrl || !/^https?:\/\//i.test(sharedUrl)) return;
-    const sharedEp = Number(params.get('ep') || '0');
-    const sharedTime = Number(params.get('t') || '0');
-    loadStreamFromUrl(
-      sharedUrl,
-      Number.isFinite(sharedEp) && sharedEp >= 0 ? sharedEp : 0,
-      Number.isFinite(sharedTime) && sharedTime >= 0 ? sharedTime : 0
-    );
+    if (sharedUrl && /^https?:\/\//i.test(sharedUrl)) {
+      const sharedEp = Number(params.get('ep') || '0');
+      const sharedTime = Number(params.get('t') || '0');
+      loadStreamFromUrl(
+        sharedUrl,
+        Number.isFinite(sharedEp) && sharedEp >= 0 ? sharedEp : 0,
+        Number.isFinite(sharedTime) && sharedTime >= 0 ? sharedTime : 0
+      );
+      return;
+    }
+
+    try {
+      const rawSess = sessionStorage.getItem('streamvault_active_session');
+      if (!rawSess) return;
+      const sess = JSON.parse(rawSess);
+      if (sess?.url && /^https?:\/\//i.test(sess.url)) {
+        loadStreamFromUrl(
+          sess.url,
+          Number.isFinite(Number(sess.ep)) ? Number(sess.ep) : 0,
+          Number.isFinite(Number(sess.t)) ? Number(sess.t) : 0
+        );
+      }
+    } catch {
+      // ignore
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -811,6 +829,19 @@ export default function OttPlayerPage() {
         : 0;
 
       if (v && Number.isFinite(pos) && pos >= 0) {
+        try {
+          sessionStorage.setItem(
+            'streamvault_active_session',
+            JSON.stringify({
+              url: mediaInfo.url,
+              ep: mediaInfo.kind === 'zip' ? activeIndex : 0,
+              t: Math.floor(pos),
+            })
+          );
+        } catch {
+          // ignore
+        }
+
         if (mediaInfo.kind === 'zip') {
           setEpProgress((prev) => {
             const nextMap = {
@@ -1200,6 +1231,67 @@ export default function OttPlayerPage() {
     }, 1400);
   }
 
+  const exitToLauncher = useCallback(async (fromPopState = false) => {
+    await Promise.race([
+      persistProgressAndThumb(true),
+      new Promise((r) => setTimeout(r, 150)),
+    ]);
+    if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
+    if (mediaInfo?.url && useSeekCache) {
+      fetch(`/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
+    if (hlsSessionIdRef.current) {
+      fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+      hlsSessionIdRef.current = '';
+    }
+    try {
+      sessionStorage.removeItem('streamvault_active_session');
+    } catch {
+      // ignore
+    }
+    pushedPlayerHistoryRef.current = false;
+    setMediaInfo(null);
+    setEntries([]);
+    setActiveMenu(null);
+    if (!fromPopState && window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [mediaInfo, useSeekCache, persistProgressAndThumb]);
+
+  // Mobile / Browser Back button support: close drawer/modal first, then exit to Launcher
+  useEffect(() => {
+    if (!mediaInfo) {
+      pushedPlayerHistoryRef.current = false;
+      return;
+    }
+    if (!pushedPlayerHistoryRef.current) {
+      pushedPlayerHistoryRef.current = true;
+      try {
+        window.history.pushState({ svPlayer: true }, '');
+      } catch {
+        // ignore
+      }
+    }
+    const onPopState = () => {
+      if (activeMenu) {
+        setActiveMenu(null);
+        try {
+          window.history.pushState({ svPlayer: true }, '');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      exitToLauncher(true);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [mediaInfo, activeMenu, exitToLauncher]);
+
   async function loadStreamFromUrl(rawUrl, resumeIndex = 0, resumeTime = 0) {
     const trimmed = (rawUrl || '').trim();
     if (!trimmed) return;
@@ -1260,6 +1352,18 @@ export default function OttPlayerPage() {
       if (!res.ok) throw new Error(data.error || 'Failed to inspect URL');
 
       setMediaInfo(data.meta);
+      try {
+        sessionStorage.setItem(
+          'streamvault_active_session',
+          JSON.stringify({
+            url: data.meta.url,
+            ep: data.meta.kind === 'zip' ? resumeIndex : 0,
+            t: resumeTime > 2 ? Math.floor(resumeTime) : 0,
+          })
+        );
+      } catch {
+        // ignore
+      }
       setUseSeekCache(data.meta.kind !== 'zip' && !data.meta.supportsRange);
       const list = data.entries || [];
       setEntries(list);
@@ -2684,30 +2788,7 @@ export default function OttPlayerPage() {
             data-tip="Back"
             data-tip-pos="bottom"
             data-tip-align="left"
-            onClick={async () => {
-              await Promise.race([
-                persistProgressAndThumb(true),
-                new Promise((r) => setTimeout(r, 150)),
-              ]);
-              if (pendingSeekAbortRef.current) pendingSeekAbortRef.current.abort();
-              if (mediaInfo?.url && useSeekCache) {
-                fetch(`/api/cache-status?url=${encodeURIComponent(mediaInfo.url)}`, {
-                  method: 'DELETE',
-                }).catch(() => {});
-              }
-              if (hlsSessionIdRef.current) {
-                fetch(`/api/hls/start?sessionId=${encodeURIComponent(hlsSessionIdRef.current)}`, {
-                  method: 'DELETE',
-                }).catch(() => {});
-                hlsSessionIdRef.current = '';
-              }
-              setMediaInfo(null);
-              setEntries([]);
-              setActiveMenu(null);
-              if (window.location.search) {
-                window.history.replaceState({}, '', window.location.pathname);
-              }
-            }}
+            onClick={() => exitToLauncher(false)}
           >
             <IconBack />
           </button>

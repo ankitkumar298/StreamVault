@@ -66,7 +66,12 @@ export async function GET(request) {
     const asVtt = searchParams.get('vtt') === '1';
     const asDownload = searchParams.get('download') === '1';
     const mode = searchParams.get('mode') === 'saver' ? 'saver' : 'auto';
-    const chunkCap = mode === 'saver' ? 1024 * 1024 : 3 * 1024 * 1024;
+    const isHlsChunk = searchParams.get('hls') === '1';
+    const chunkCap = isHlsChunk
+      ? 12 * 1024 * 1024
+      : mode === 'saver'
+      ? 1024 * 1024
+      : 3 * 1024 * 1024;
 
     if (!rawUrl || Number.isNaN(offset) || Number.isNaN(compSize) || Number.isNaN(uncompSize)) {
       return new Response('Missing or invalid ZIP entry parameters', { status: 400 });
