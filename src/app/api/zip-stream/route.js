@@ -163,6 +163,7 @@ export async function GET(request) {
           'User-Agent': BROWSER_UA,
         },
         redirect: 'follow',
+        signal: request.signal,
       });
 
       if (!upstream.ok && upstream.status !== 206) {
@@ -173,6 +174,10 @@ export async function GET(request) {
 
       const nodeReadable = Readable.fromWeb(upstream.body);
       const inflate = zlib.createInflateRaw();
+      request.signal?.addEventListener('abort', () => {
+        nodeReadable.destroy();
+        inflate.destroy();
+      });
       const outStream = nodeReadable.pipe(inflate);
       const webStream = Readable.toWeb(outStream);
 

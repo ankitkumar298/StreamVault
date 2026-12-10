@@ -59,7 +59,9 @@ export async function startHlsSession({
   await fs.promises.mkdir(dir, { recursive: true });
 
   const { ffmpegPath } = getFfmpegBinaries();
-  const effectiveLocalUrl = isCacheStream
+  const isDeflateZip = localUrl.includes('method=8');
+  const isNonSeekable = isCacheStream || isDeflateZip;
+  const effectiveLocalUrl = isNonSeekable
     ? localUrl
     : `${localUrl}${localUrl.includes('?') ? '&' : '?'}hls=1`;
   const args = [
@@ -71,13 +73,18 @@ export async function startHlsSession({
     '1000000',
     '-analyzeduration',
     '1000000',
-    '-readrate',
-    mode === 'saver' ? '1.05' : '1.35',
-    '-readrate_initial_burst',
-    mode === 'saver' ? '18' : '45',
+    // Do NOT throttle with -readrate when seeking inside a non-seekable (cache / DEFLATE method=8) stream
+    ...(!(isNonSeekable && start > 0)
+      ? [
+          '-readrate',
+          mode === 'saver' ? '1.05' : '1.35',
+          '-readrate_initial_burst',
+          mode === 'saver' ? '18' : '45',
+        ]
+      : []),
   ];
 
-  if (isCacheStream) {
+  if (isNonSeekable) {
     args.push('-seekable', '0', '-i', effectiveLocalUrl);
     if (start > 0) {
       args.push('-ss', String(start));
