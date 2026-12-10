@@ -1,6 +1,8 @@
 import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import {
+  BROWSER_UA,
+  fetchWithRetry,
   validateHttpUrl,
   getMimeType,
   getExtension,
@@ -77,10 +79,10 @@ export async function GET(request) {
 
     // Handle .srt -> .vtt subtitle conversion on the fly
     if (asVtt && ext === '.srt') {
-      const upstream = await fetch(url, {
+      const upstream = await fetchWithRetry(url, {
         headers: {
           Range: `bytes=${dataOffset}-${dataOffset + compSize - 1}`,
-          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+          'User-Agent': BROWSER_UA,
         },
         redirect: 'follow',
       });
@@ -110,10 +112,10 @@ export async function GET(request) {
       const remoteStart = dataOffset + start;
       const remoteEnd = dataOffset + end;
 
-      const upstream = await fetch(url, {
+      const upstream = await fetchWithRetry(url, {
         headers: {
           Range: `bytes=${remoteStart}-${remoteEnd}`,
-          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+          'User-Agent': BROWSER_UA,
         },
         redirect: 'follow',
         signal: request.signal,
@@ -150,10 +152,10 @@ export async function GET(request) {
 
     // Method 8 = DEFLATE (compressed): sequential inflate stream
     if (method === 8) {
-      const upstream = await fetch(url, {
+      const upstream = await fetchWithRetry(url, {
         headers: {
           Range: `bytes=${dataOffset}-${dataOffset + compSize - 1}`,
-          'User-Agent': 'Mozilla/5.0 StreamPlayer/1.0',
+          'User-Agent': BROWSER_UA,
         },
         redirect: 'follow',
       });

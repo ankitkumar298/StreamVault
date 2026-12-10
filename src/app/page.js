@@ -893,11 +893,13 @@ export default function OttPlayerPage() {
       }
     };
 
-    worker();
-    worker();
+    const timer = setTimeout(() => {
+      worker();
+    }, 1500);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [activeMenu, mediaInfo, playableEntries, seriesMeta, epFrameThumbs]);
 

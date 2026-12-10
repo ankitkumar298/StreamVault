@@ -92,13 +92,27 @@ function extractFilenameFromHeaders(headers, fallbackUrl) {
   return 'media-file';
 }
 
-const BROWSER_UA =
+export const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+export async function fetchWithRetry(url, init = {}, retries = 1) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      lastErr = err;
+      if (init?.signal?.aborted || attempt === retries) break;
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  throw lastErr;
+}
 
 export async function fetchRangeBuffer(url, start, end) {
   let res;
   try {
-    res = await fetch(url, {
+    res = await fetchWithRetry(url, {
       headers: {
         Range: `bytes=${start}-${end}`,
         'User-Agent': BROWSER_UA,
@@ -162,7 +176,7 @@ export async function inspectRemoteUrl(rawUrl) {
     const timeoutId = setTimeout(() => controller.abort(), 25000);
     let probeRes;
     try {
-      probeRes = await fetch(url, {
+      probeRes = await fetchWithRetry(url, {
         method: 'GET',
         redirect: 'follow',
         signal: controller.signal,

@@ -62,7 +62,7 @@ export async function startHlsSession({
     '-v',
     'error',
     '-rw_timeout',
-    '20000000',
+    '35000000',
     '-probesize',
     '512k',
     '-analyzeduration',
@@ -163,7 +163,7 @@ export async function startHlsSession({
   // Wait until index.m3u8 & first segment are ready (typically ~0.6s-1.5s)
   const playlistPath = path.join(dir, 'index.m3u8');
   const seg0Path = path.join(dir, 'seg_00000.ts');
-  const deadline = Date.now() + 18000;
+  const deadline = Date.now() + 35000;
 
   while (Date.now() < deadline) {
     if (!sessions.has(sessionId)) {
