@@ -35,7 +35,7 @@ export async function GET(request) {
       number: Number(ep.number || 0),
       name: ep.name || '',
       airdate: ep.airdate || '',
-      runtime: Number(ep.runtime || data?.runtime || 0),
+      runtime: Number(ep.runtime || 0),
       summary: stripHtml(ep.summary || ''),
       image: ep?.image?.medium || ep?.image?.original || showImg,
     }));

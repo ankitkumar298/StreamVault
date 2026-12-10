@@ -3503,20 +3503,22 @@ export default function OttPlayerPage() {
                 const thumbSrc = tvEp?.image || epFrameThumbs[item.globalIndex] || '';
                 const savedEp = epProgress[item.globalIndex];
                 const epTime = isActive ? visualTime : savedEp?.lastTime || 0;
-                const epDurSec = isActive
+                const realDurSec = isActive
                   ? totalDuration || savedEp?.duration || 0
-                  : savedEp?.duration || (tvEp?.runtime ? tvEp.runtime * 60 : 0);
+                  : savedEp?.duration || 0;
+                const epDurSec = realDurSec || (tvEp?.runtime ? tvEp.runtime * 60 : 0);
                 const epPct =
                   epDurSec > 0 && epTime > 0
                     ? Math.min(100, Math.round((epTime / epDurSec) * 100))
                     : 0;
                 const epHeading =
                   tvEp?.name || `Episode ${item.meta.epNumber}`;
-                const runtimeLabel = tvEp?.runtime
-                  ? `${tvEp.runtime}m`
-                  : epDurSec > 0
-                  ? `${Math.max(1, Math.round(epDurSec / 60))}m`
-                  : formatBytes(item.uncompressedSize);
+                const runtimeLabel =
+                  realDurSec > 0
+                    ? `${Math.max(1, Math.round(realDurSec / 60))}m`
+                    : tvEp?.runtime > 0
+                    ? `${tvEp.runtime}m`
+                    : formatBytes(item.uncompressedSize);
                 const descText = tvEp?.summary
                   ? `${seriesMeta.showName || item.meta.showName} · Season ${item.meta.seasonNum} · Episode ${item.meta.epNumber}${tvEp.airdate ? ` · ${tvEp.airdate}` : ''} — ${tvEp.summary}`
                   : `${item.meta.showName} · Season ${item.meta.seasonNum} · Episode ${item.meta.epNumber} · ${formatBytes(item.uncompressedSize)}${item.meta.tags ? ` · ${item.meta.tags}` : ''}`;
