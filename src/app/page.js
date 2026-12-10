@@ -3528,7 +3528,7 @@ export default function OttPlayerPage() {
                   key={`ep-${btnKick.episodes || 0}`}
                   className={btnKick.episodes ? 'anim-origin-drop' : undefined}
                 >
-                  <IconEpisodes size={15} />
+                  <IconChevronUp />
                 </span>{' '}
                 EPISODES
               </button>
