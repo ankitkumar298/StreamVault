@@ -85,12 +85,18 @@ export async function startHlsSession({
   const args = [
     '-v',
     'error',
+    '-reconnect',
+    '1',
+    '-reconnect_streamed',
+    '1',
+    '-reconnect_delay_max',
+    '2',
     '-rw_timeout',
-    '45000000',
+    '15000000',
     '-probesize',
-    '4000000',
+    start > 0 && !isNonSeekable ? '1000000' : '4000000',
     '-analyzeduration',
-    '3000000',
+    start > 0 && !isNonSeekable ? '1000000' : '3000000',
     // Do NOT throttle with -readrate when seeking inside a non-seekable (cache / DEFLATE method=8) stream
     ...(!(isNonSeekable && start > 0)
       ? [
@@ -155,9 +161,9 @@ export async function startHlsSession({
     '-f',
     'hls',
     '-hls_init_time',
-    '1',
+    start > 0 ? '0.5' : '1',
     '-hls_time',
-    '3',
+    start > 0 ? '2' : '3',
     '-hls_list_size',
     '0',
     '-hls_flags',

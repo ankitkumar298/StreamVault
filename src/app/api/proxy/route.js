@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { validateHttpUrl, getMimeType } from '@/lib/remoteZip';
+import { validateHttpUrl, getMimeType, fetchWithRetry } from '@/lib/remoteZip';
 import { startOrGetCache, waitForBytes, markCacheRead } from '@/lib/streamCache';
 
 export const runtime = 'nodejs';
@@ -195,11 +195,15 @@ export async function GET(request) {
       }
     }
 
-    const upstream = await fetch(targetUrl, {
-      headers: upstreamHeaders,
-      redirect: 'follow',
-      signal: request.signal,
-    });
+    const upstream = await fetchWithRetry(
+      targetUrl,
+      {
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: request.signal,
+      },
+      2
+    );
 
     if (!upstream.ok && upstream.status !== 206) {
       return new Response(`Upstream error: HTTP ${upstream.status}`, {

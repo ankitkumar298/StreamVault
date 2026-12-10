@@ -475,7 +475,7 @@ export default function OttPlayerPage() {
       }
 
       let hlsStarted = false;
-      for (let attempt = 0; attempt < 2 && !cancelled && !ac.signal.aborted; attempt++) {
+      for (let attempt = 0; attempt < 3 && !cancelled && !ac.signal.aborted; attempt++) {
         try {
           const res = await fetch('/api/hls/start', {
             method: 'POST',
@@ -506,8 +506,8 @@ export default function OttPlayerPage() {
           break;
         } catch (err) {
           if (cancelled || ac.signal.aborted) return;
-          if (attempt === 0) {
-            await new Promise((r) => setTimeout(r, 800));
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
             continue;
           }
           if (!hlsStarted) {
