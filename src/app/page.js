@@ -435,7 +435,6 @@ export default function OttPlayerPage() {
   const [watchlist, setWatchlist] = useState([]);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [isStandalone, setIsStandalone] = useState(false);
-  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncCode, setSyncCode] = useState('');
   const [syncPin, setSyncPin] = useState('');
@@ -1029,8 +1028,12 @@ export default function OttPlayerPage() {
       window.matchMedia?.('(display-mode: standalone)')?.matches ||
       window.navigator?.standalone === true;
     setIsStandalone(Boolean(standalone));
+    if (window.__svInstallPrompt) {
+      setInstallPrompt(window.__svInstallPrompt);
+    }
     const onBip = (e) => {
       e.preventDefault();
+      window.__svInstallPrompt = e;
       setInstallPrompt(e);
     };
     window.addEventListener('beforeinstallprompt', onBip);
@@ -3254,16 +3257,18 @@ export default function OttPlayerPage() {
               type="button"
               className="history-btn"
               onClick={async () => {
-                if (installPrompt) {
+                const promptEvt = installPrompt || window.__svInstallPrompt;
+                if (promptEvt) {
                   try {
-                    await installPrompt.prompt();
+                    await promptEvt.prompt();
+                    window.__svInstallPrompt = null;
                     setInstallPrompt(null);
                     return;
                   } catch {
-                    // fallback to guide modal
+                    // ignore
                   }
                 }
-                setInstallModalOpen(true);
+                showToast('Use Chrome menu ⋮ → Install app (or Share → Add to Home Screen)');
               }}
             >
               <span>Install App</span>
@@ -3746,38 +3751,6 @@ export default function OttPlayerPage() {
             </div>
           );
         })()}
-
-        {installModalOpen && (
-          <div className="ott-modal-backdrop" onClick={() => setInstallModalOpen(false)}>
-            <div className="ott-dl-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="pop-header">
-                <span>INSTALL STREAMVAULT APP</span>
-                <button type="button" className="pop-close" onClick={() => setInstallModalOpen(false)}>
-                  <IconClose />
-                </button>
-              </div>
-              <div className="dl-body" style={{ fontSize: 13, lineHeight: 1.55, color: '#cbd5e1' }}>
-                <div style={{ marginBottom: 8 }}>
-                  <strong style={{ color: '#fff' }}>Android (Chrome / Edge):</strong> Tap browser menu{' '}
-                  <code>⋮</code> → <strong>Install app</strong> / <strong>Add to Home screen</strong>.
-                </div>
-                <div style={{ marginBottom: 8 }}>
-                  <strong style={{ color: '#fff' }}>iPhone / iPad (Safari):</strong> Tap{' '}
-                  <strong>Share</strong> (<code>□↑</code>) → <strong>Add to Home Screen</strong>.
-                </div>
-                <div>
-                  <strong style={{ color: '#fff' }}>PC / Mac (Chrome / Edge):</strong> Click the{' '}
-                  <strong>Install</strong> icon on the right side of the address bar.
-                </div>
-              </div>
-              <div className="dl-footer">
-                <button type="button" className="dl-btn-primary" onClick={() => setInstallModalOpen(false)}>
-                  Got it
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {syncModalOpen && (
           <div className="ott-modal-backdrop" onClick={() => setSyncModalOpen(false)}>

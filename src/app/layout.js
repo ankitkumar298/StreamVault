@@ -31,6 +31,13 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__svInstallPrompt=e;});`,
+          }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
